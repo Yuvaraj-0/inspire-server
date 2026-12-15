@@ -1,5 +1,11 @@
 // Load environment variables FIRST (must be before any import that reads process.env)
 import 'dotenv/config';
+import {validateHost} from './config/release.js';
+import {transactions} from './services/inventory.js';
+import {background} from './services/jobs.js';
+import {randomUUID} from 'node:crypto';
+import User from './models/User.js';
+import platform,{maintenance,notices} from './platform/router.js';
 
 import express from 'express';
 import mongoose from 'mongoose';
@@ -7,26 +13,60 @@ import cors from 'cors';
 
 // Routes
 import authRoutes from './routes/auth.js';
-import productRoutes from './routes/products.js';
+import legacyProducts, { productRoutes } from './routes/products.js';
 import categoryRoutes from './routes/categories.js';
 import analyticsRoutes from './routes/analytics.js';
 import cartRoutes from './routes/cart.js';
 import checkoutRoutes from './routes/checkout.js';
-import ordersRoutes from './routes/orders.js';
+import ordersRoutes, { orderRoutes } from './routes/orders.js';
+import {seller} from './premium/index.js';
+import publicStore from './routes/publicStore.js';
+import { sellerOverview } from './routes/sellerOverview.js';
+import sellerCategories from './routes/sellerCategories.js';
+import sellerSupport from './routes/sellerSupport.js';
+import sellerWebsite from './routes/sellerWebsite.js';
+import billingRoutes, { billingWebhook } from './routes/billing.js';
+import storeRoutes from './routes/store.js';
 
 import passport from 'passport';
-import jwt from 'jsonwebtoken';
-import User from './models/User.js';
+import helmet from 'helmet';
 import { protect, adminOnly } from './middleware/auth.js';
-const app = express();
-const PORT = process.env.PORT || 3002;
+import { fail, getMyStore } from './middleware/tenant.js';
+import { pathToFileURL } from 'node:url';
+export const app = express();
+const PORT = process.env.PORT || 3001;
 const MONGODB_URI = process.env.MONGODB_URI;
 
 //GOOGLE OAUTH 
 app.use(passport.initialize());
 // ─── Middleware ────────────────────────────────────────────
-app.use(cors({ origin: ['http://localhost:5173', 'http://localhost:8080'], credentials: true }));
+const clientOrigin = new URL(process.env.CLIENT_BASE_URL || 'http://localhost:8080').origin;
+if (['production','staging'].includes(process.env.NODE_ENV)) app.set('trust proxy', 'loopback');
+app.use(helmet());
+app.use((req,res,next)=>{
+ req.traceId=randomUUID();
+ res.set('X-Request-Id',req.traceId);
+ if(['production','staging'].includes(process.env.NODE_ENV)){
+ const start=Date.now();
+ res.on('finish',()=>console.info(JSON.stringify({id:req.traceId,method:req.method,route:req.route?.path,status:res.statusCode,ms:Date.now()-start})));
+ }
+ next();
+});
+app.get('/health/live',(req,res)=>res.json({ok:true}));
+app.get('/health/ready',(req,res)=>{const ok=mongoose.connection.readyState===1;res.status(ok?200:503).json({ok})});
+app.use(cors({
+  credentials: true,
+  origin(origin, done) {
+    if (!origin || origin === clientOrigin) return done(null, true);
+    done(fail(403, 'Origin is not allowed'));
+  },
+}));
+import {merchantHook} from './premium/payments.js';
+app.post('/api/merchant/:storeId/webhook',express.raw({type:'application/json'}),merchantHook);
+app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), billingWebhook);
 app.use(express.json());
+app.use('/api/super-admin',platform);
+app.use(maintenance);
 
 // ─── Routes ───────────────────────────────────────────────
 app.get('/', (req, res) => {
@@ -34,7 +74,27 @@ app.get('/', (req, res) => {
 });
 
 app.use('/auth', authRoutes);
-app.use('/products', productRoutes);
+import {resolveDomain} from './premium/identity.js';
+app.get('/api/domains/resolve/:host',resolveDomain);
+app.use('/api/public', publicStore);
+app.use('/api/billing', billingRoutes);
+app.use('/api/store', storeRoutes);
+app.use('/api/seller', protect, getMyStore, (req, res, next) => {
+  if (['storeId', 'ownerId'].some(key => Object.hasOwn(req.query, key) || Object.hasOwn(req.body || {}, key))) {
+    return res.status(400).json({ error: 'Store ownership is determined by your account' });
+  }
+  next();
+});
+app.get('/api/seller/announcements',notices('sellers'));
+app.use('/api/seller/premium',seller);
+app.get('/api/seller/overview', sellerOverview);
+app.use('/api/seller/website', sellerWebsite);
+app.use('/api/seller/support', sellerSupport(deliverMessage));
+app.use('/api/seller/categories', sellerCategories);
+app.use('/api/seller/products', productRoutes());
+app.use('/api/seller/orders', orderRoutes());
+app.use('/api/seller', (req, res) => res.status(404).json({ error: 'Seller route not found' }));
+app.use('/products', legacyProducts);
 app.use('/categories', categoryRoutes);
 app.use('/analytics', analyticsRoutes);
 app.use('/cart', cartRoutes);
@@ -53,7 +113,7 @@ const ContactMessage = mongoose.model('ContactMessage', ContactMessageSchema);
 
 app.get('/contact/messages', protect, adminOnly, async (req, res) => {
   try {
-    const messages = await ContactMessage.find().sort({ createdAt: -1 }).limit(100);
+    const messages = await ContactMessage.find(['staging','production'].includes(process.env.NODE_ENV)||await User.exists({platformRole:'owner'})?{firstName:{$ne:'Seller support'}}:{}).sort({ createdAt: -1 }).limit(100);
     res.json(messages);
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch messages' });
@@ -62,29 +122,22 @@ app.get('/contact/messages', protect, adminOnly, async (req, res) => {
 
 let adminClients = []; // SSE connected clients
 
-app.get('/admin/notifications', async (req, res) => {
-  try {
-    const token = req.query.token;
-    if (!token) return res.status(401).send('No token');
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.id);
-    if (!user || user.role !== 'admin') return res.status(403).send('Forbidden');
-
-    // Setup SSE HTTP headers
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders(); // Establish stream
-
-    adminClients.push(res);
-
-    req.on('close', () => {
-      adminClients = adminClients.filter(c => c !== res);
-    });
-  } catch (err) {
-    res.status(401).send('Invalid token');
-  }
+app.get('/admin/notifications', protect, adminOnly, (req, res) => {
+  res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+  res.flushHeaders();
+  const timer=setInterval(async()=>{
+    const active=await User.exists({_id:req.user._id,role:'admin',suspended:{$ne:true},sessionVersion:req.user.sessionVersion||{$in:[0,null]}}).catch(()=>null);
+    if(!active||req.sessionClaims.exp*1000<=Date.now())res.end();
+  },10000);
+  res.on('close',()=>clearInterval(timer));
+  adminClients.push(res);
+  res.on('close', () => { adminClients = adminClients.filter(client => client !== res); });
 });
+
+async function deliverMessage(fields) {
+  const msg = await ContactMessage.create(fields);
+  for (const client of adminClients) client.write(`data: ${JSON.stringify(msg)}\n\n`);
+}
 
 app.post('/contact', async (req, res) => {
   try {
@@ -92,36 +145,53 @@ app.post('/contact', async (req, res) => {
     if (!firstName || !lastName || !email || !message) {
       return res.status(400).json({ error: 'All fields are required' });
     }
-    const msg = await ContactMessage.create({ firstName, lastName, email, message });
-    
-    // Broadcast live event to open admin clients
-    adminClients.forEach(client => {
-      client.write(`data: ${JSON.stringify(msg)}\n\n`);
-    });
-
+    await deliverMessage({ firstName, lastName, email, message });
     res.status(201).json({ success: true });
   } catch (err) {
     res.status(500).json({ error: 'Failed to send message' });
   }
 });
 
+app.use((req, res) => res.status(404).json({ error: 'Route not found' }));
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err.name === 'CastError' && err.path === '_id') return res.status(404).json({ error: 'Record not found' });
+  if (['ValidationError', 'CastError', 'MulterError'].includes(err.name)) {
+    return res.status(400).json({ error: 'Invalid request fields' });
+  }
+  const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
+  res.status(status).json({ error: err.publicMessage || (status < 500 ? 'Invalid request' : 'Request failed') });
+});
+
 // ─── Connect & Start ─────────────────────────────────────
 const startServer = async () => {
-  if (!MONGODB_URI) {
-    console.error('❌ MONGODB_URI is not defined in .env file');
+  if (!MONGODB_URI || !process.env.JWT_SECRET) {
+    console.error('❌ MONGODB_URI and JWT_SECRET are required');
     process.exit(1);
   }
 
   try {
+    validateHost();
+    const hosted=['staging','production'].includes(process.env.NODE_ENV);
     console.log('⏳ Connecting to MongoDB...');
-    await mongoose.connect(MONGODB_URI);
+    await mongoose.connect(MONGODB_URI,hosted?{autoIndex:false,autoCreate:false}:{});
+    if(hosted){
+      if(mongoose.connection.name!==process.env.EXPECTED_DATABASE||!transactions())throw new Error('Unexpected database or topology');
+      for(const model of Object.values(mongoose.models))await model.createIndexes();
+    }
     console.log('✅ MongoDB connected successfully');
 
-    app.listen(PORT, () => {
-      console.log(`🚀 Server is running on http://localhost:${PORT}`);
+    await Promise.all(Object.values(mongoose.models).map(model => model.init()));
+    background();
+    const listener=app.listen(PORT, process.env.BIND_HOST||'127.0.0.1', () => {
+      console.log('API listening on port '+PORT);
     });
+    const shutdown=()=>{listener.close(async()=>{await mongoose.disconnect();process.exit(0)});for(const client of adminClients)client.end()};
+    process.once('SIGTERM',shutdown);
+    process.once('SIGINT',shutdown);
   } catch (error) {
-    console.error('❌ MongoDB connection failed:', error.message);
+    console.error('API startup failed. Verify database access and indexes.');
     process.exit(1);
   }
 };
@@ -130,4 +200,4 @@ const startServer = async () => {
 mongoose.connection.on('disconnected', () => console.warn('⚠️  MongoDB disconnected'));
 mongoose.connection.on('reconnected', () => console.log('🔄 MongoDB reconnected'));
 
-startServer();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) startServer();

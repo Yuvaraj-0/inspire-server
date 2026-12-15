@@ -1,174 +1,115 @@
+import {supportedImage} from '../middleware/upload.js';
 import Product from '../models/Product.js';
 import { uploadImage, deleteImage } from '../config/cloudinary.js';
+import { fail, insertProduct } from '../middleware/tenant.js';
 
-// Helper to extract Cloudinary public ID from URL
-const extractPublicId = (url) => {
-  if (!url) return null;
-  const parts = url.split('/');
-  const fileWithExt = parts.pop();
-  if (!fileWithExt) return null;
-  const file = fileWithExt.split('.')[0];
-  const folder = parts.pop();
-  return `${folder}/${file}`;
-};
+const editable = new Set(['name', 'category', 'description', 'basePrice', 'variants', 'existingImages', 'images']);
 
-export const getAllProducts = async (req, res) => {
-  try {
-    const filter = {};
-    if (req.query.category) {
-      filter.category = req.query.category;
+function allImages(product) {
+  return [...product.images, ...product.variants.flatMap(v => v.images)];
+}
+
+async function cleanup(assets, storeId) {
+  const owned = assets.filter(asset => asset.publicId.startsWith(`nextlevell-products/${storeId}/`));
+  await Promise.all(owned.map(asset => deleteImage(asset.publicId).catch(() => {
+    console.warn('Unable to remove an unused product image');
+  })));
+}
+
+export async function loadProduct(req, res, next) {
+  req.product = await Product.findOne({ _id: req.params.id, storeId: req.store._id,...(req.isLegacy&&req.method==='GET'?{hidden:{$ne:true}}:{}) }).select('+managedImages');
+  if (!req.product) throw fail(404, 'Product not found');
+  next();
+}
+
+export async function getAllProducts(req, res) {
+  const filter = { storeId: req.store._id,...(req.isLegacy?{hidden:{$ne:true}}:{}) };
+  if (typeof req.query.category === 'string') filter.category = req.query.category;
+  res.json(await Product.find(filter).sort({ createdAt: -1 }));
+}
+
+function productFields(body, product, files) {
+  if (!body || Object.keys(body).some(key => !editable.has(key))) throw fail(400, 'Invalid product fields');
+  const { variants, existingImages, images, ...fields } = body;
+  const numeric = value => typeof value === 'number' || (typeof value === 'string' && value.trim() !== '');
+  if ('basePrice' in fields && !numeric(fields.basePrice)) throw fail(400, 'Invalid base price');
+  if (['name', 'category', 'description'].some(key => key in fields && typeof fields[key] !== 'string')) {
+    throw fail(400, 'Product text fields must be strings');
+  }
+  if (variants !== undefined) {
+    try { fields.variants = typeof variants === 'string' ? JSON.parse(variants) : variants; }
+    catch { throw fail(400, 'Invalid variants JSON'); }
+    if (!Array.isArray(fields.variants) || fields.variants.some(v => !v || typeof v !== 'object' || Array.isArray(v))) {
+      throw fail(400, 'Invalid variants');
     }
-    const products = await Product.find(filter).sort({ createdAt: -1 });
-    res.json(products);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-};
-
-export const getProductById = async (req, res) => {
-  try {
-    const product = await Product.findById(req.params.id);
-    if (!product) return res.status(404).json({ error: 'Product not found' });
-    res.json(product);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-};
-
-export const createProduct = async (req, res) => {
-  try {
-    const { name, category, description, basePrice } = req.body;
-    
-    let variants = [];
-    if (req.body.variants) {
-      try {
-        variants = JSON.parse(req.body.variants);
-      } catch (e) {
-        return res.status(400).json({ error: 'Invalid variants JSON' });
+    for (const variant of fields.variants) {
+      if (variant.sizes !== undefined && (!Array.isArray(variant.sizes) || variant.sizes.some(size =>
+        !size || !numeric(size.price) || (size.stock !== undefined && !numeric(size.stock))))) {
+        throw fail(400, 'Invalid variant price or stock');
       }
     }
-
-    const images = [];
-
-    // upload.fields provides an object with keys matching the field names
-    // If not using fields, but just a flat array, Multer puts it in req.files if using upload.any()
-    // Let's support both req.files (array) or req.files (object from fields)
-    const filesArray = Array.isArray(req.files) ? req.files : [];
-    if (!Array.isArray(req.files) && req.files) {
-      Object.keys(req.files).forEach(key => filesArray.push(...req.files[key]));
-    }
-
-    if (filesArray.length > 0) {
-      for (const file of filesArray) {
-        const result = await uploadImage(file.buffer);
-        if (file.fieldname === 'images') {
-          images.push(result.url);
-        } else if (file.fieldname.startsWith('variantImages_')) {
-          const index = parseInt(file.fieldname.split('_')[1], 10);
-          if (variants[index]) {
-            if (!variants[index].images) variants[index].images = [];
-            variants[index].images.push(result.url);
-          }
-        }
-      }
-    }
-
-    const product = await Product.create({
-      name,
-      category,
-      description,
-      basePrice: Number(basePrice),
-      images,
-      variants,
-    });
-    
-    res.status(201).json(product);
-  } catch (err) {
-    console.error(">>> CREATE PRODUCT ERROR:", err);
-    res.status(500).json({ error: err.stack || err.message });
   }
-};
 
-export const updateProduct = async (req, res) => {
+  const retained = existingImages === '[]' ? [] : existingImages ?? images;
+  if (retained !== undefined) fields.images = Array.isArray(retained) ? retained : [retained];
+  else if (files.some(f => f.fieldname === 'images')) fields.images = [];
+
+  const allowed = new Set(product ? allImages(product) : []);
+  for (const list of [fields.images, ...(fields.variants || []).map(v => v.images)]) {
+    if (list !== undefined && (!Array.isArray(list) || list.some(url => !allowed.has(url)))) {
+      throw fail(400, 'Only existing images of this product may be retained');
+    }
+  }
+  return fields;
+}
+
+export async function writeProduct(req, res) {
+  const previous = req.product;
+  const storeId = req.store._id;
+  const files = Object.values(req.files || {}).flat();
+  const fields = productFields(req.body, previous, files);
+  const draft = previous || new Product({ storeId });
+  draft.set(fields);
+  await draft.validate();
+
+  const uploaded = [];
+  let saved;
+  let removed = [];
   try {
-    const product = await Product.findById(req.params.id);
-    if (!product) return res.status(404).json({ error: 'Product not found' });
-
-    let parsedVariants = undefined;
-    if (req.body.variants) {
-      try {
-        parsedVariants = JSON.parse(req.body.variants);
-      } catch (e) {
-        return res.status(400).json({ error: 'Invalid variants JSON' });
-      }
+    for (const file of files) {
+      const target = file.fieldname === 'images' ? draft : draft.variants[Number(file.fieldname.slice('variantImages_'.length))];
+      if (!target) throw fail(400, 'Image variant does not exist');
+      if(['staging','production'].includes(process.env.NODE_ENV)&&!supportedImage(file))throw fail(400,'Choose a valid PNG, JPEG or WebP photo');
+      const asset = await uploadImage(file.buffer, storeId);
+      uploaded.push(asset);
+      target.images.push(asset.url);
     }
-    
-    const filesArray = Array.isArray(req.files) ? req.files : [];
-    if (!Array.isArray(req.files) && req.files) {
-      Object.keys(req.files).forEach(key => filesArray.push(...req.files[key]));
+    const retained = new Set(allImages(draft));
+    const priorAssets = previous?.managedImages || [];
+    removed = priorAssets.filter(asset => !retained.has(asset.url));
+    const managedImages = [...priorAssets.filter(asset => retained.has(asset.url)), ...uploaded];
+    const changes = { ...fields, variants: draft.variants, images: draft.images, managedImages };
+    if (previous) {
+      // Concurrent edits cannot restore a reference to an image another edit removed.
+      saved = await Product.findOneAndUpdate(
+        { _id: draft._id, storeId, __v: draft.__v ?? null },
+        { $set: changes, $inc: { __v: 1 } }, { returnDocument: 'after', runValidators: true }
+      );
+      if (!saved) throw fail(409, 'Product changed. Reload before saving.');
+    } else {
+      saved = await insertProduct({ ...changes, storeId }, req.productLimit);
     }
-
-    const newGeneralImages = [];
-    if (filesArray.length > 0) {
-      for (const file of filesArray) {
-        const result = await uploadImage(file.buffer);
-        if (file.fieldname === 'images') {
-          newGeneralImages.push(result.url);
-        } else if (file.fieldname.startsWith('variantImages_')) {
-          const index = parseInt(file.fieldname.split('_')[1], 10);
-          if (parsedVariants && parsedVariants[index]) {
-            if (!parsedVariants[index].images) parsedVariants[index].images = [];
-            parsedVariants[index].images.push(result.url);
-          }
-        }
-      }
-    }
-
-    const updates = { ...req.body };
-    if (updates.basePrice) updates.basePrice = Number(updates.basePrice);
-    if (parsedVariants) updates.variants = parsedVariants;
-
-    let finalGeneralImages = [];
-    if (updates.existingImages) {
-      finalGeneralImages = Array.isArray(updates.existingImages) ? updates.existingImages : [updates.existingImages];
-    } else if (product.images && newGeneralImages.length === 0) {
-      finalGeneralImages = product.images;
-    }
-    updates.images = [...finalGeneralImages, ...newGeneralImages];
-
-    const updated = await Product.findByIdAndUpdate(req.params.id, updates, {
-      new: true,
-      runValidators: true,
-    });
-    res.json(updated);
   } catch (err) {
-    console.error(">>> UPDATE PRODUCT ERROR:", err);
-    res.status(500).json({ error: err.stack || err.message });
+    await cleanup(uploaded, storeId);
+    throw err;
   }
-};
+  await cleanup(removed, storeId);
+  res.status(previous ? 200 : 201).json(saved);
+}
 
-export const deleteProduct = async (req, res) => {
-  try {
-    const product = await Product.findById(req.params.id);
-    if (!product) return res.status(404).json({ error: 'Product not found' });
-
-    let urlsToDelete = [...(product.images || [])];
-    if (product.variants) {
-      for (const v of product.variants) {
-        if (v.images) urlsToDelete.push(...v.images);
-      }
-    }
-    
-    if (product._doc.image) urlsToDelete.push(product._doc.image);
-
-    for (const url of urlsToDelete) {
-      const publicId = extractPublicId(url);
-      if (publicId) await deleteImage(publicId).catch(() => {});
-    }
-
-    await Product.findByIdAndDelete(req.params.id);
-    res.json({ message: 'Product deleted' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-};
+export async function deleteProduct(req, res) {
+  const product = await Product.findOneAndDelete({ _id: req.params.id, storeId: req.store._id }).select('+managedImages');
+  if (!product) throw fail(404, 'Product not found');
+  await cleanup(product.managedImages || [], req.store._id);
+  res.json({ message: 'Product deleted' });
+}

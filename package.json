@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "seed": "node seed.js"
+    "preview:local": "node --import ./scripts/local-preview.mjs server.js",
+    "test": "node --test test/*.test.js"
   },
   "devDependencies": {
     "@types/bun": "latest",
@@ -22,12 +23,15 @@
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.6",
     "express-session": "^1.19.0",
+    "helmet": "^8.3.1",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.3.3",
     "multer": "^2.1.1",
     "passport": "^0.7.0",
     "passport-google-oauth20": "^2.0.0",
-    "razorpay": "^2.9.6"
+    "razorpay": "^2.9.6",
+    "zod": "^4.6.7"
   }
 }

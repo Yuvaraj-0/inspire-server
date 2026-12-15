@@ -1,26 +1,18 @@
 import { Router } from 'express';
 import { protect, adminOnly } from '../middleware/auth.js';
+import { legacyStore, checkProductLimit } from '../middleware/tenant.js';
 import upload from '../middleware/upload.js';
-import { 
-  getAllProducts, 
-  getProductById, 
-  createProduct, 
-  updateProduct, 
-  deleteProduct 
-} from '../controllers/productController.js';
+import { getAllProducts, loadProduct, writeProduct, deleteProduct } from '../controllers/productController.js';
 
-const router = Router();
-
-// dynamic fields for variants up to max 10
-const uploadFields = [{ name: 'images' }];
-for (let i = 0; i < 10; i++) {
-  uploadFields.push({ name: `variantImages_${i}` });
+const fields = [{ name: 'images' }, ...Array.from({ length: 10 }, (_, i) => ({ name: 'variantImages_' + i }))];
+export function productRoutes(writeGuards = []) {
+  const router = Router();
+  router.get('/', getAllProducts);
+  router.get('/:id', loadProduct, (req, res) => res.json(req.product));
+  router.post('/', ...writeGuards, checkProductLimit, upload.fields(fields), writeProduct);
+  router.put('/:id', ...writeGuards, loadProduct, upload.fields(fields), writeProduct);
+  router.delete('/:id', ...writeGuards, deleteProduct);
+  return router;
 }
 
-router.get('/', getAllProducts);
-router.get('/:id', getProductById);
-router.post('/', protect, adminOnly, upload.fields(uploadFields), createProduct);
-router.put('/:id', protect, adminOnly, upload.any(), updateProduct); 
-router.delete('/:id', protect, adminOnly, deleteProduct);
-
-export default router;
+export default Router().use(legacyStore, productRoutes([protect, adminOnly]));

@@ -1,0 +1,350 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID, randomBytes } from 'node:crypto';
+import mongoose from 'mongoose';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+const port = Number(process.env.RELEASE_TEST_PORT);
+assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
+const database = 'platform_test_' + randomBytes(8).toString('hex');
+Object.assign(process.env, {
+  DOTENV_CONFIG_PATH: '/dev/null',
+  JWT_SECRET: randomUUID(),
+  PLATFORM_MFA_KEY: randomUUID(),
+  NODE_ENV: 'test',
+  MONGODB_URI: 'mongodb://127.0.0.1:' + port + '/' + database,
+});
+const { app } = await import('../server.js');
+const { signToken } = await import('../middleware/auth.js');
+const { totp } = await import('../platform/access.js');
+const { post } = await import('../platform/ledger.js');
+const { recurring, csv } = await import('../platform/reports.js');
+const { persistOrder } = await import('../services/inventory.js');
+const { User, Store, Product, Order, Subscription, PlatformAudit } = mongoose.models;
+let listener, url, owner, auth, staff, store, seller, other;
+const base = '/api/super-admin';
+async function api(path, session, body, expected = 200, method = body ? 'POST' : 'GET') {
+  const res = await fetch(url + path, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(session?.token && { authorization: 'Bearer ' + session.token }),
+      ...(session?.proof && { 'x-platform-proof': session.proof }),
+    },
+    body: JSON.stringify(body),
+  });
+  assert.equal(res.status, expected, path);
+  return res.headers.get('content-type').includes('json') ? res.json() : res.text();
+}
+const session = (u) => ({ token: signToken(u.id, u.sessionVersion) });
+async function enroll(u) {
+  const a = session(u);
+  const { secret, enrollment } = await api(base + '/enroll', a, {});
+  const bits = [...secret]
+    .map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0'))
+    .join('');
+  const key = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+  const code = totp(key, Math.floor(Date.now() / 30000));
+  const { proof, codes } = await api(base + '/verify', a, { code, enrollment });
+  await api(base + '/verify', a, { code }, 403);
+  return { ...a, proof, codes };
+}
+function action(target, action, value, extra = {}) {
+  return { target, confirm: target, action, value, reason: 'Testing an authorized change', ...extra };
+}
+before(async () => {
+  await mongoose.connect(process.env.MONGODB_URI);
+  await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
+  listener = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  url = 'http://127.0.0.1:' + listener.address().port;
+  [owner, staff, seller, other] = await User.create(
+    ['owner', 'staff', 'seller', 'other'].map((name) => ({ email: name + '@example.test' })),
+  );
+  store = await Store.create({ ownerId: seller._id, name: 'Indigo', slug: 'indigo' });
+});
+after(async () => {
+  listener?.close();
+  if (mongoose.connection.name === database) await mongoose.connection.dropDatabase();
+  await mongoose.disconnect();
+});
+test('one-time owner bootstrap, role boundary, MFA challenge, replay and recovery', async () => {
+  assert.equal(totp(Buffer.from('12345678901234567890'), 1), '287082');
+  await api(base + '/access', null, undefined, 401);
+  const guest = await api(
+    '/auth/register',
+    null,
+    { email: 'visitor@example.test', password: randomUUID(), platformRole: 'owner', role: 'admin' },
+    201,
+  );
+  await api(base + '/access', guest, undefined, 403);
+  const legacy = await User.create({ email: 'admin@example.test', role: 'admin' });
+  await api(base + '/access', session(legacy), undefined, 403);
+  const args = ['scripts/platform-owner.mjs', '--user', owner.id, '--environment', 'test', '--database', database];
+  await promisify(execFile)(process.execPath, args);
+  assert.equal((await User.findById(owner.id)).platformRole, undefined);
+  args.push('--confirm', owner.id);
+  for (let i = 0; i < 2; i++) await promisify(execFile)(process.execPath, args);
+  owner = await User.findById(owner.id);
+  await api(base + '/records/users', session(owner), undefined, 403);
+  auth = await enroll(owner);
+  await api(base + '/records/users', { ...session(owner), proof: auth.proof }, undefined, 403);
+  await api(base + '/verify', auth, { code: auth.codes[0] });
+  await api(base + '/verify', auth, { code: auth.codes[0] }, 403);
+  await Promise.all(
+    ['suspend', 'role'].map((k) => api(base + '/actions', auth, action(owner.id, k, 'none'), 409)),
+  );
+  assert.equal(await User.countDocuments({ platformRole: 'owner' }), 1);
+  assert.ok(await PlatformAudit.exists({ outcome: 'denied' }));
+});
+test('roles, revocation, support privacy, moderation and complimentary access', async () => {
+  const old = session(staff);
+  await api(base + '/actions', auth, action(staff.id, 'role', 'support'));
+  await api('/auth/me', old, undefined, 401);
+  staff = await User.findById(staff.id);
+  const helper = await enroll(staff);
+  await api(base + '/records/tickets', helper);
+  await api(base + '/records/users', helper, undefined, 403);
+  await api(base + '/actions', helper, action(seller.id, 'suspend'), 403);
+  await api(base + '/actions', auth, action(staff.id, 'role', 'none'));
+  await api(base + '/records/tickets', helper, undefined, 401);
+  await api(base + '/actions', auth, action(store.id, 'pause-store'));
+  await api('/api/public/indigo', null, undefined, 404);
+  await api(base + '/actions', auth, action(store.id, 'resume-store'));
+  await api(
+    base + '/actions',
+    auth,
+    action(store.id, 'grant', 'premium', { until: new Date(Date.now() + 86400000).toISOString() }),
+  );
+  assert.equal((await api('/api/billing/me', session(seller))).status, 'complimentary');
+  assert.equal((await recurring()).paid, 0);
+  await api(base + '/actions', auth, action(store.id, 'revoke-grant'));
+  await api(base + '/actions', auth, action(other.id, 'suspend'));
+  await api('/auth/me', session(other), undefined, 401);
+  await api(base + '/actions', auth, action(other.id, 'restore'));
+  await api('/auth/me', session(other), undefined, 401);
+});
+test('two buyers competing for the last unit, cancellation and transaction rollback', async () => {
+  const shirt = await Product.create({
+    name: 'Shirt',
+    storeId: store.id,
+    category: 'clothing',
+    basePrice: 20,
+    variants: [{ color: 'Black', colorHex: '#000000', sizes: [{ size: 'M', stock: 1, price: 20 }] }],
+  });
+  const item = { productId: shirt.id, color: 'Black', size: 'M', quantity: 1 };
+  const delivery = {
+    name: 'Test Buyer',
+    phone: '9876543210',
+    email: 'buyer@example.test',
+    address: 'Example Street',
+    city: 'Chennai',
+    state: 'Tamil Nadu',
+    pincode: '600001',
+  };
+  const buy = () =>
+    fetch(url + '/api/public/indigo/orders', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requestId: randomUUID(), delivery, items: [item] }),
+    });
+  const res = await Promise.all([buy(), buy()]);
+  assert.deepEqual(res.map((r) => r.status).sort(), [201, 409]);
+  const { orderId } = await res.find((r) => r.status === 201).json();
+  const stock = async () => (await Product.findById(shirt.id)).variants[0].sizes[0].stock;
+  assert.equal(await stock(), 0);
+  for (let i = 0; i < 2; i++)
+    await api('/api/seller/orders/' + orderId + '/status', session(seller), { status: 'cancelled' }, 200, 'PUT');
+  assert.equal(await stock(), 1);
+  await assert.rejects(
+    persistOrder({
+      storeId: store.id,
+      checkoutRequestId: randomUUID(),
+      paymentMethod: 'cod',
+      items: [
+        { ...item, price: 20 },
+        { ...item, price: 20 },
+      ],
+      totalAmount: 40,
+    }),
+    { status: 409 },
+  );
+  assert.equal(await stock(), 1);
+  assert.equal(await Order.countDocuments({ storeId: store.id }), 1);
+  await api(base + '/actions', auth, action(shirt.id, 'hide'));
+  assert.equal((await api('/api/public/indigo')).products.length, 0);
+  await api(base + '/actions', auth, action(shirt.id, 'show'));
+});
+test('verified renewals, late events, refunds, merchant sales, free/test exclusions and CSV match', async () => {
+  const second = await Store.create({ ownerId: other.id, slug: 'mint', name: 'Mint' });
+  const end = new Date(Date.now() + 10 * 86400000),
+    past = new Date(Date.now() - 86400000);
+  const at = new Date();
+  const baseLine = {
+    mode: 'live',
+    source: 'platform',
+    userId: seller._id,
+    storeId: store.id,
+    plan: 'basic',
+    kind: 'capture',
+    amount: 29900,
+    payment: 'p2',
+    reference: 'p2',
+    subscription: 'sub1',
+    at,
+    periodEnd: end,
+  };
+  await Subscription.create([
+    { userId: seller.id, plan: 'basic', status: 'active', currentPeriodEnd: end, razorpaySubId: 'sub1' },
+    { userId: other.id, plan: 'basic', status: 'active', currentPeriodEnd: past, razorpaySubId: 'sub2' },
+  ]);
+  await Promise.all([post(baseLine), post(baseLine)]);
+  await post({ ...baseLine, kind: 'refund', amount: 900, reference: 'refund1' });
+  await post({ ...baseLine, at: past, reference: 'p1', payment: 'p1', periodEnd: past });
+  await post({ ...baseLine, source: 'merchant', reference: 'sale', storeId: second.id, amount: 100000 });
+  await post({ ...baseLine, mode: 'sandbox', reference: 'fake' });
+  await Order.create([
+    { storeId: store.id, paymentMethod: 'simulation', totalAmount: 300 },
+    { storeId: second.id, paymentMethod: 'cod', totalAmount: 50, status: 'delivered' },
+  ]);
+  const date = (d) => new Date(+d + 19800000).toISOString().slice(0, 10);
+  const query = '?from=' + date(past) + '&to=' + date(at);
+  const r = await api(base + '/report' + query, auth);
+  assert.equal(r.total.net, 58900);
+  assert.equal(r.total.merchant, 100000);
+  assert.equal(r.total.delivered, 5000);
+  assert.equal(r.mrr, 29900);
+  assert.equal(r.arr, 358800);
+  assert.equal(r.paid, 1);
+  const exported = await api(base + '/export' + query, auth);
+  assert.equal(exported.replaceAll('\r', ''), csv(r.series).replaceAll('\r', ''));
+  assert.ok(csv([{ name: '=text' }]).includes("'=text"));
+});
+
+test('email verification and reset are one-use, purpose-bound and revoke previous sessions', async (t) => {
+  const { sendChallenge, redeem } = await import('../services/mail.js');
+  const user = await User.create({ email: 'verify@example.test', password: randomUUID() });
+  const login = session(user);
+  Object.assign(process.env, {
+    CLIENT_BASE_URL: 'https://example.test',
+    EMAIL_ENABLED: 'true',
+    EMAIL_FROM: 'inspire@example.test',
+    RESEND_API_KEY: randomUUID(),
+  });
+  let token;
+  let messages = 0;
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (address, options) => {
+    if (address.startsWith(url)) return originalFetch(address, options);
+    assert.equal(address, 'https://api.resend.com/emails');
+    assert.ok(options.headers['Idempotency-Key']);
+    token = JSON.parse(options.body).text.split('#')[1].split('=')[1];
+    messages++;
+    return { ok: true };
+  });
+  await sendChallenge(user, 'verify');
+  await assert.rejects(redeem({ purpose: 'reset', token, password: randomUUID() }), { status: 400 });
+  await redeem({ purpose: 'verify', token });
+  await assert.rejects(redeem({ purpose: 'verify', token }), { status: 400 });
+  assert.ok((await User.findById(user.id)).verifiedAt);
+  await sendChallenge(user, 'reset');
+  const password = randomUUID();
+  await redeem({ purpose: 'reset', token, password });
+  await assert.rejects(redeem({ purpose: 'reset', token, password }), { status: 400 });
+  assert.ok(await (await User.findById(user.id)).matchPassword(password));
+  await api('/auth/me', login, undefined, 401);
+  await sendChallenge(owner, 'reset');
+  assert.equal(messages, 2);
+});
+
+test('writing service restricts contact data, caps requests and sends only approved fields to a stub', async (t) => {
+  const merchant = await User.create({ email: 'tools@example.test' });
+  await Store.create({
+    ownerId: merchant.id,
+    name: 'Design',
+    slug: 'design',
+    grantPlan: 'premium',
+    grantUntil: new Date(Date.now() + 86400000),
+  });
+  const draft = {
+    tool: 'Product',
+    language: 'English',
+    tone: 'Warm',
+    name: 'Tee',
+    prompt: 'Cotton',
+    category: '',
+    material: '',
+    color: '',
+    size: '',
+    features: '',
+    audience: '',
+    version: 0,
+  };
+  const path = '/api/seller/premium/ai';
+  const account = session(merchant);
+  process.env.AI_ENABLED = 'false';
+  await api(path, account, draft, 503);
+  Object.assign(process.env, {
+    AI_ENABLED: 'true',
+    OPENAI_API_KEY: randomUUID(),
+    OPENAI_MODEL: 'fixture',
+    AI_DAILY_LIMIT: '1',
+  });
+  let attempts = 0;
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (address, options) => {
+    if (address.startsWith(url)) return original(address, options);
+    assert.equal(address, 'https://api.openai.com/v1/responses');
+    const sent = JSON.parse(options.body);
+    assert.equal(sent.store, false);
+    assert.deepEqual(JSON.parse(sent.input), draft);
+    attempts++;
+    return {
+      ok: true,
+      json: async () => ({ output: [{ content: [{ type: 'output_text', text: 'Cotton tee' }] }] }),
+    };
+  });
+  await api(path, account, { ...draft, prompt: 'private@example.test' }, 400);
+  assert.equal((await api(path, account, draft)).output, 'Cotton tee');
+  await api(path, account, draft, 429);
+  assert.equal(attempts, 1);
+});
+
+test('operations reflects a verified backup signal, stale orders and resolution', async (t) => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { checkOperations, backupState } = await import('../services/operations.js');
+  const dir = await mkdtemp(join(tmpdir(), 'inspire-observe-'));
+  t.after(async () => {
+    delete process.env.BACKUP_MARKER_FILE;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const marker = join(dir, 'timestamp');
+  process.env.BACKUP_MARKER_FILE = marker;
+  assert.equal(await backupState(), 'Signal missing');
+  await writeFile(marker, new Date(Date.now() - 2 * 86400000).toISOString());
+  const order = await Order.create({
+    storeId: store.id,
+    status: 'processing',
+    paymentMethod: 'cod',
+    totalAmount: 1,
+  });
+  await Order.updateOne(
+    { _id: order.id },
+    { $set: { updatedAt: new Date(Date.now() - 3 * 86400000) } },
+    { timestamps: false },
+  );
+  await checkOperations();
+  const issues = await api(base + '/records/operations?status=open', auth);
+  assert.equal(issues.meta.backupSignal, 'Overdue');
+  assert.equal(issues.meta.jobs, 'Running');
+  assert.ok(issues.rows.find((r) => r.kind === 'orders-over-48h'));
+  await writeFile(marker, new Date().toISOString());
+  await Order.updateOne({ _id: order.id }, { $set: { status: 'delivered' } });
+  await checkOperations();
+  const cleared = await api(base + '/records/operations?status=open', auth);
+  assert.equal(cleared.meta.backupSignal, 'Recent');
+  assert.ok(!cleared.rows.some((r) => ['orders-over-48h', 'backup-signal'].includes(r.kind)));
+});

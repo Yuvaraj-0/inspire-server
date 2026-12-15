@@ -1,4 +1,5 @@
 import { v2 as cloudinary } from 'cloudinary';
+import { fail } from '../middleware/tenant.js';
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -11,10 +12,22 @@ cloudinary.config({
  * @param {Buffer} buffer - file buffer from multer
  * @returns {Promise<{url: string, publicId: string}>}
  */
-export function uploadImage(buffer) {
+export function uploadImage(buffer, storeId) {
+  return uploadToFolder(buffer, `nextlevell-products/${storeId}`);
+}
+
+export function uploadWebsiteImage(buffer, storeId, folder) {
+  return uploadToFolder(buffer, `stores/${storeId}/${folder}`);
+}
+
+function uploadToFolder(buffer, folder) {
+  const { cloud_name, api_key, api_secret } = cloudinary.config();
+  if (![cloud_name, api_key, api_secret].every(value => typeof value === 'string' && value.trim())) {
+    throw fail(503, 'Photo uploads are unavailable. Remove the newly selected photos to save, or try again later.');
+  }
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
-      { folder: 'nextlevell-products', resource_type: 'image' },
+      { folder, resource_type: 'image' },
       (error, result) => {
         if (error) return reject(error);
         resolve({ url: result.secure_url, publicId: result.public_id });

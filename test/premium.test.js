@@ -1,0 +1,373 @@
+import { before, after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID, createHmac } from 'node:crypto';
+import mongoose from 'mongoose';
+Object.assign(process.env, {
+  DOTENV_CONFIG_PATH: '/dev/null',
+  JWT_SECRET: randomUUID(),
+  NODE_ENV: 'development',
+  DEV_PLAN_SWITCHING: 'true',
+  AI_DAILY_LIMIT: '2',
+  RAZOR_TEST_API_KEY: 'rzp_test_fixture',
+  RAZOR_KEY_SECRET: randomUUID(),
+  RAZOR_WEBHOOK_SECRET: randomUUID(),
+  RAZOR_PREMIUM_PLAN_ID: 'plan_premium_fixture',
+});
+const { app } = await import('../server.js');
+const { signToken } = await import('../middleware/auth.js');
+const { getRazorpay } = await import('../routes/checkout.js');
+const { User, Store, Product, Order, Subscription } = mongoose.models;
+const root = '/api/public/silk',
+  p = root + '/premium',
+  s = '/api/seller/premium';
+let server, url, owner, buyer, other, store, product, items, delivery;
+async function api(path, user, body, method = body ? 'POST' : 'GET', code = 200, headers = {}) {
+  const res = await fetch(url + path, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...headers,
+      ...(user && { authorization: 'Bearer ' + signToken(user.id) }),
+    },
+    body: body && JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (code) assert.equal(res.status, code, method + ' ' + path + ' ' + (data?.error || ''));
+  return code ? data : res.status;
+}
+before(async () => {
+  const port = Number(process.env.RELEASE_TEST_PORT);
+  assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
+  await mongoose.connect('mongodb://127.0.0.1:' + port + '/premium_' + randomUUID().replaceAll('-', ''));
+  await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
+  server = await new Promise((resolve) => {
+    const http = app.listen(0, '127.0.0.1', () => resolve(http));
+  });
+  url = 'http://127.0.0.1:' + server.address().port;
+  [owner, buyer, other] = await User.create(
+    ['seller', 'buyer', 'other'].map((name) => ({ email: name + '@example.test' })),
+  );
+  store = await Store.create({ slug: 'silk', name: 'Silk', ownerId: owner.id, developmentPlan: 'premium' });
+  await Store.create({ slug: 'amber', name: 'Amber', ownerId: other.id, developmentPlan: 'basic' });
+  product = await Product.create({
+    storeId: store.id,
+    name: 'Scarf',
+    category: 'wraps',
+    basePrice: 400,
+    variants: [{ color: 'Red', colorHex: '#ff0000', sizes: [{ size: 'M', price: 150, stock: 50 /* shared by multiple purchases across this suite */ }] }],
+  });
+  items = [{ productId: product.id, quantity: 2, color: 'Red', size: 'M' }];
+  delivery = {
+    name: 'Buyer',
+    email: 'order@example.test',
+    address: 'Street',
+    city: 'Madurai',
+    pincode: '625001',
+    state: 'Tamil Nadu',
+    phone: '9876543210',
+  };
+});
+after(async () => {
+  server?.close();
+  if (mongoose.connection.readyState === 1) await mongoose.connection.dropDatabase();
+  await mongoose.disconnect();
+});
+test('store guard, purchase verification, moderation, photos and rating isolation', async () => {
+  await api(s + '/reviews', other, null, 'GET', 403);
+  await api(s + '/reviews', null, null, 'GET', 401);
+  await api('/api/billing/development-plan', other, { plan: 'premium' });
+  const order = await Order.create({
+    storeId: store.id,
+    userId: buyer.id,
+    items,
+    totalAmount: 300,
+    status: 'processing',
+    paymentMethod: 'cod',
+  });
+  const review = { orderId: order.id, productId: product.id, rating: 4, title: 'Good', comment: 'Comfortable' };
+  await api(p + '/reviews', buyer, review, 'POST', 403);
+  order.status = 'delivered';
+  await order.save();
+  await api(p + '/reviews', other, review, 'POST', 403);
+  await api(p + '/reviews', buyer, { ...review, images: ['invalid'] }, 'POST', 400);
+  const r = await api(p + '/reviews', buyer, review, 'POST', 201);
+  await api(p + '/reviews', buyer, review, 'POST', 409);
+  await api(s + '/reviews/' + r._id, other, { moderationStatus: 'published' }, 'PUT', 404);
+  await api(s + '/reviews/' + r._id, owner, { rating: 5 }, 'PUT', 400);
+  const list = () => api(p + '/reviews/' + product.id);
+  assert.equal((await list()).total, 0);
+  await api(s + '/reviews/' + r._id, owner, { moderationStatus: 'published', sellerReply: 'Thanks' }, 'PUT');
+  const rows = await list();
+  assert.equal(rows.average, 4);
+  assert.equal(rows.rows[0].customerId, undefined);
+  await api(p + '/reviews/' + r._id + '/report', buyer, {});
+  assert.equal((await api(s + '/reviews', owner))[0].reported, true);
+  await api(p + '/reviews/' + r._id, other, null, 'DELETE', 404);
+});
+test('campaign scheduling, isolated wishes, simulated domain and downgrade', async () => {
+  const data = {
+    name: 'Pongal',
+    type: 'Countdown',
+    heading: 'Season',
+    description: '',
+    image: '',
+    mobile: '',
+    background: '#222222',
+    color: '#ffffff',
+    button: 'Shop',
+    destination: '/products',
+    code: '',
+    start: new Date(Date.now() + 60000).toISOString(),
+    end: new Date(Date.now() + 90000).toISOString(),
+    zone: 'Asia/Kolkata',
+    priority: 1,
+    visible: true,
+    dismissible: false,
+  };
+  const c = await api(s + '/campaigns', owner, data);
+  const list = async () => (await api(p + '/campaigns')).rows.length;
+  assert.equal(await list(), 0);
+  await api(s + '/campaigns/' + c._id, owner, { ...data, start: new Date(0).toISOString() }, 'PUT');
+  assert.equal(await list(), 1);
+  await api(
+    s + '/campaigns/' + c._id,
+    owner,
+    { ...data, start: new Date(0).toISOString(), end: new Date(1).toISOString() },
+    'PUT',
+  );
+  assert.equal(await list(), 0);
+  await api(s + '/campaigns/' + c._id, other, null, 'DELETE', 404);
+  await api(p + '/wishlist', buyer, { products: [product.id, product.id] });
+  assert.deepEqual(await api(p + '/wishlist', buyer), [product.id]);
+  assert.deepEqual(await api(p + '/wishlist', owner), []);
+  await api('/api/public/amber/premium/wishlist', buyer, { products: [product.id] }, 'POST', 404);
+  await api(s + '/domain', owner, { host: 'localhost' }, 'POST', 400);
+  await api(s + '/domain', owner, { host: 'Silk.test' });
+  const resolve = '/api/domains/resolve/silk.test';
+  await api(resolve, null, null, 'GET', 404);
+  await api(s + '/domain/check', owner, {});
+  assert.equal((await api(resolve)).slug, 'silk');
+  await api(s + '/branding', owner, { hideBranding: true, footer: 'Silk house', favicon: '' }, 'PUT');
+  await api('/api/billing/development-plan', owner, { plan: 'free' });
+  await api(resolve, null, null, 'GET', 404);
+  await api(p + '/wishlist', buyer, null, 'GET', 403);
+  assert.equal((await api(root + '/website')).identity, undefined);
+  await api('/api/billing/development-plan', owner, { plan: 'premium' });
+  assert.equal((await api(root + '/website')).identity.footer, 'Silk house');
+  assert.equal((await api(p + '/wishlist', buyer)).length, 1);
+  await api(s + '/domain', owner, null, 'DELETE');
+  await api(resolve, null, null, 'GET', 404);
+});
+test('paise discounts, simultaneous last redemption, idempotency and account constraints', async () => {
+  const c = {
+    code: ' SAVE10 ',
+    type: 'percent',
+    value: 10,
+    minimum: 50,
+    maximum: 15,
+    products: [],
+    categories: ['wraps'],
+    perCustomer: 0,
+    first: false,
+    limit: 1,
+    active: true,
+    start: new Date(0).toISOString(),
+    end: new Date(Date.now() + 3600000).toISOString(),
+  };
+  await api(s + '/coupons', owner, c);
+  await api(s + '/coupons', owner, c, 'POST', 409);
+  const quote = await api(root + '/checkout/quote', null, { items, coupon: 'save10' });
+  assert.equal(quote.totalAmount, 285);
+  const requests = [1, 2].map(() => ({
+    requestId: randomUUID(),
+    items,
+    delivery,
+    coupon: 'save10',
+    quoteId: quote.quoteId,
+    totalAmount: 1,
+  }));
+  const statuses = await Promise.all(requests.map((body) => api(root + '/orders', null, body, 'POST', 0)));
+  assert.deepEqual([...statuses].sort(), [201, 409]);
+  const replay = await api(root + '/orders', null, requests[statuses.indexOf(201)]);
+  assert.equal(replay.discount.amount, 15);
+  await api(s + '/coupons', owner, { ...c, code: 'MEMBER', first: true });
+  await api(root + '/checkout/quote', null, { items, coupon: 'MEMBER' }, 'POST', 401);
+  await api(root + '/checkout/quote', buyer, { items, coupon: 'MEMBER' }, 'POST', 400);
+});
+test('payment retry, failure, cancellation, pending, cross-buyer and duplicate confirmation', async () => {
+  await api(s + '/payments', owner, { online: true }, 'PUT');
+  const { quoteId } = await api(root + '/checkout/quote', buyer, { items });
+  for (const outcome of ['failed', 'cancelled', 'pending']) {
+    const requestId = randomUUID();
+    const init = await api(p + '/payments', buyer, { requestId, items, delivery, quoteId, amount: 1 });
+    assert.equal(init.mode, 'simulation');
+    assert.equal(init.amount, 30000);
+    const path = root + '/confirm-payment/' + init.intent;
+    await api(path, other, { requestId, outcome }, 'POST', 404);
+    assert.equal((await api(path, buyer, { requestId, outcome })).state, outcome);
+    if (outcome === 'pending') {
+      const confirm = () => api(path, buyer, { requestId, outcome: 'successful' });
+      const r = await Promise.all([confirm(), confirm()]);
+      assert.equal(r[0].orderId, r[1].orderId);
+      assert.equal((await confirm()).orderId, r[0].orderId);
+    } else await api(path, buyer, { requestId, outcome: 'successful' }, 'POST', 409);
+  }
+  assert.equal(await Order.countDocuments({ storeId: store.id, paymentMethod: 'simulation' }), 1);
+});
+test('accurate gross and paid totals, scoped customers, local drafts and recovery deduplication', async () => {
+  await Order.create({ storeId: store.id, status: 'cancelled', totalAmount: 500 });
+  const a = await api(s + '/analytics', owner);
+  assert.equal(a.gross, 600);
+  assert.equal(a.paid, 0);
+  assert.equal(a.savings, 15);
+  assert.equal(a.tests, 1);
+  assert.equal((await api(s + '/customers', other)).length, 0);
+  const input = {
+    tool: 'Product',
+    language: 'Tamil',
+    tone: 'Warm',
+    name: 'Silk',
+    prompt: '',
+    category: '',
+    material: '',
+    color: '',
+    size: '',
+    features: '',
+    audience: '',
+    version: 0,
+  };
+  assert.match((await api(s + '/ai', owner, input)).output, /அறிமுகம்/);
+  await api(s + '/ai', owner, { ...input, tool: 'Insights' });
+  await api(s + '/ai', owner, input, 'POST', 429);
+  assert.equal((await api(s + '/ai', other)).used, 0);
+  await api(p + '/recovery', buyer, { items, consent: true }, 'PUT');
+  await api(s + '/recovery', owner, { delay: 0, incentive: '' }, 'PUT');
+  const run = () => api(s + '/recovery/preview', owner, {});
+  const results = await Promise.all([run(), run()]);
+  assert.equal(results[0].created + results[1].created, 1);
+  const { token } = (await api(s + '/recovery', owner)).rows[0];
+  await api(p + '/restore', other, { token }, 'POST', 404);
+  await api(p + '/restore', buyer, { token });
+  await api(p + '/restore', buyer, { token }, 'POST', 404);
+  await api(root + '/orders', buyer, { requestId: randomUUID(), items, delivery }, 'POST', 201);
+  assert.equal((await api(s + '/recovery', owner)).rows[0].state, 'recovered');
+  await api(root + '/recovery', buyer, null, 'DELETE');
+  assert.deepEqual((await api(s + '/recovery', owner)).rows, []);
+});
+// Let a second HTTP request finish between the first order lookup and reservation.
+// Both requests still use the actual MongoDB writes, without timing-dependent sleeps.
+function finishBeforeReservation(t, finish) {
+  const Payment = mongoose.models.StorePayment;
+  const reserve = Payment.findOneAndUpdate;
+  t.mock.method(Payment, 'findOneAndUpdate', async function (...args) {
+    await finish();
+    return reserve.apply(this, args);
+  }, { times: 1 });
+}
+
+test('a late confirmation returns the winning receipt and commits the coupon once', async (t) => {
+  await api(s + '/payments', owner, { online: true }, 'PUT');
+  const coupon = 'RACE';
+  await api(s + '/coupons', owner, {
+    code: coupon, type: 'fixed', value: 10, minimum: 0, maximum: 0, products: [], categories: [],
+    perCustomer: 0, first: false, limit: 1, active: true,
+    start: new Date(0).toISOString(), end: new Date(Date.now() + 3600000).toISOString(),
+  });
+  const { quoteId } = await api(root + '/checkout/quote', buyer, { items, coupon });
+  const requestId = randomUUID();
+  const init = await api(p + '/payments', buyer, { requestId, items, delivery, quoteId, coupon });
+  const path = root + '/confirm-payment/' + init.intent;
+  const confirm = () => api(path, buyer, { requestId, outcome: 'successful' });
+  let winner;
+  finishBeforeReservation(t, async () => { winner = await confirm(); });
+  const late = await confirm();
+  assert.deepEqual(late, winner);
+  assert.equal(late.totalAmount, 290);
+  assert.equal(late.discount.amount, 10);
+  assert.deepEqual(await confirm(), winner);
+  const key = { storeId: store.id, checkoutRequestId: requestId };
+  assert.equal(await Order.countDocuments(key), 1);
+  const intent = await mongoose.models.StorePayment.findOne({ storeId: store.id, request: requestId });
+  assert.equal(intent.state, 'successful');
+  assert.equal(intent.order.toString(), winner.orderId);
+  assert.equal(intent.payment, init.reference);
+  const discount = await mongoose.models.Coupon.findOne({ storeId: store.id, code: coupon });
+  assert.equal(discount.claims.length, 1);
+  assert.equal(discount.claims[0].key, requestId);
+  assert.equal(discount.claims[0].until, null);
+  await api(path, other, { requestId, outcome: 'successful' }, 'POST', 404);
+  await api('/api/public/amber/confirm-payment/' + init.intent, buyer, { requestId, outcome: 'successful' }, 'POST', 404);
+});
+
+test('test subscription requires verified matched Premium plan, development fallback disabled', async (t) => {
+  process.env.NODE_ENV = 'staging';
+  process.env.DEV_PLAN_SWITCHING = 'false';
+  process.env.BILLING_MODE = 'sandbox';
+  await api(s + '/payments', owner, null, 'GET', 403);
+  const rp = getRazorpay();
+  let snapshot;
+  rp.plans.fetch = async (id) => ({
+    id,
+    period: 'monthly',
+    interval: 1,
+    item: { currency: 'INR', amount: 69900 },
+  });
+  rp.subscriptions.create = async (opts) => (snapshot = { ...opts, id: 'sub_premium', status: 'created' });
+  rp.subscriptions.fetch = async () => snapshot;
+  await api('/api/billing/subscribe/premium', owner, {});
+  const state = () => api('/api/billing/me', owner);
+  assert.equal((await state()).plan, 'free');
+  snapshot.status = 'active';
+  snapshot.current_end = Math.floor(Date.now() / 1000) + 86400;
+  const event = { event: 'subscription.activated', payload: { subscription: { entity: snapshot } } };
+  const signature = createHmac('sha256', process.env.RAZOR_WEBHOOK_SECRET)
+    .update(JSON.stringify(event))
+    .digest('hex');
+  await api('/api/billing/webhook', null, event, 'POST', 200, { 'x-razorpay-signature': signature });
+  assert.equal((await state()).plan, 'premium');
+  assert.equal((await api(s + '/payments', owner)).mode, undefined);
+  assert.equal((await api(s + '/ai', owner)).preview, false);
+  await api(s + '/recovery/preview', owner, {}, 'POST', 403);
+  assert.equal(await Subscription.countDocuments(), 1);
+  const m = { key: 'rzp_test_separate', secret: randomUUID(), webhook: randomUUID(), account: 'acc_silk' };
+  process.env.STORE_TEST_MERCHANTS = JSON.stringify({ [store.id]: m });
+  const { merchantClient } = await import('../premium/payments.js');
+  const client = merchantClient(m.key, m.secret);
+  const payment = { id: 'pay_test', status: 'captured', order_id: 'order_silk', currency: 'INR', amount: 30000 };
+  client.orders.create = async () => ({ id: payment.order_id });
+  client.payments.fetch = async () => payment;
+  const { quoteId } = await api(root + '/checkout/quote', buyer, { items });
+  const requestId = randomUUID();
+  const opened = await api(p + '/payments', buyer, { requestId, quoteId, items, delivery });
+  assert.equal(opened.key, m.key);
+  assert.equal(opened.secret, undefined);
+  const confirm = root + '/confirm-payment/' + opened.intent;
+  const signature2 = createHmac('sha256', m.secret)
+    .update(payment.order_id + '|' + payment.id)
+    .digest('hex');
+  const confirmation = { requestId, payment: payment.id, signature: signature2 };
+  await api(confirm, buyer, { ...confirmation, signature: 'bad' }, 'POST', 400);
+  payment.amount = 1;
+  await api(confirm, buyer, confirmation, 'POST', 409);
+  payment.amount = 30000;
+  const hook = '/api/merchant/' + store.id + '/webhook';
+  const body = { event: 'payment.captured', account_id: m.account, payload: { payment: { entity: payment } } };
+  const headers = {
+    'x-razorpay-signature': createHmac('sha256', m.webhook).update(JSON.stringify(body)).digest('hex'),
+  };
+  await api(hook, null, body, 'POST', 400);
+  finishBeforeReservation(t, () => api(hook, null, body, 'POST', 200, headers));
+  const receipt = await api(confirm, buyer, confirmation);
+  for (let i = 0; i < 2; i++) await api(hook, null, body, 'POST', 200, headers);
+  assert.equal((await api(confirm, buyer, confirmation)).paymentMethod, 'razorpay_test');
+  // A different payment must never replace the winner, even for the same provider order.
+  const second = { ...payment, id: 'pay_other' };
+  client.payments.fetch = async (id) => id === second.id ? second : payment;
+  await api(confirm, buyer, {
+    requestId, payment: second.id,
+    signature: createHmac('sha256', m.secret).update(second.order_id + '|' + second.id).digest('hex'),
+  }, 'POST', 409);
+  assert.equal((await api(confirm, buyer, confirmation)).orderId, receipt.orderId);
+  assert.equal((await mongoose.models.StorePayment.findById(opened.intent)).payment, payment.id);
+  assert.equal(await Order.countDocuments({ paymentMethod: 'razorpay_test' }), 1);
+});
