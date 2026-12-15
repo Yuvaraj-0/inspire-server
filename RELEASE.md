@@ -25,7 +25,8 @@ shop, analytics and paid checkout need an explicitly designated legacy store.
 | GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, GOOGLE_CALLBACK_URL | Web OAuth credentials and the exact API callback URL. |
 | CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_SECRET | Server-side Cloudinary settings for product assets. The API stores images under a store-specific folder. |
 | RAZOR_TEST_API_KEY, RAZOR_KEY_SECRET | Matching Razorpay test key ID and secret. Checkout receives the public key ID. |
-| RAZOR_BASIC_PLAN_ID, RAZOR_WEBHOOK_SECRET | Server-only monthly plan ID and dedicated webhook signing secret. |
+| RAZOR_BASIC_PLAN_ID, RAZOR_PREMIUM_PLAN_ID | Separate monthly INR plan IDs from the same Razorpay test account. |
+| RAZOR_WEBHOOK_SECRET | Dedicated signing secret for the staging billing webhook. |
 
 ## Owner configuration
 
@@ -39,17 +40,18 @@ shop, analytics and paid checkout need an explicitly designated legacy store.
 2. Supply Cloudinary credentials for the target environment. On staging, upload
    a small product image, refresh the public product, then replace the image
    and verify cleanup in that store's folder.
-3. In Razorpay Test mode create or select a monthly **INR 299** plan, quantity
-   one. The API checks interval, currency and amount (29,900 paise) and requests
+3. In Razorpay Test mode select monthly plans for **Basic ₹299** and **Premium ₹699**,
+   quantity one. The API checks interval, currency and amount (29,900 or 69,900 paise) and requests
    120 monthly cycles. Enable the HTTPS API endpoint `/api/billing/webhook`
    with the configured signing secret. Subscribe to `subscription.authenticated`,
    `subscription.activated`, `subscription.charged`, `subscription.pending`,
    `subscription.halted`, `subscription.paused`, `subscription.resumed`,
-   `subscription.cancelled` and `subscription.completed`. Forward the original
+   `subscription.cancelled`, `subscription.completed` and `refund.processed`. Forward the original
    bytes and signature header. Use a dedicated test store for hosted test-mode
    checkout. After a signed event, inspect authenticated `GET /api/billing/me`
-   for `plan: basic`, `status: active`, a future `currentPeriodEnd` and limit 100.
-   A checkout success screen alone cannot activate Basic.
+   for `status: active`, a future `currentPeriodEnd` and the chosen plan.
+   Expect a product limit of 100 for Basic or 500 for Premium.
+   A checkout success screen alone cannot activate a plan.
    [Subscription integration](https://razorpay.com/docs/payments/subscriptions/integration-guide/),
    [webhook events](https://razorpay.com/docs/webhooks/subscriptions/)
 4. Use sandbox subscriptions only on staging. Production startup rejects sandbox

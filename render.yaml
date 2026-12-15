@@ -32,5 +32,6 @@ services:
         generateValue: true
       - key: DEV_PLAN_SWITCHING
         value: "false"
+      # Test credentials, webhook secret and both plan IDs are set privately on this service.
       - key: BILLING_MODE
-        value: "off"
+        value: sandbox
