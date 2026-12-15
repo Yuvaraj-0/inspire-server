@@ -17,6 +17,8 @@ if (!JWT_SECRET || JWT_SECRET.length < 32) throw new Error('Invalid signing key 
 
 Object.assign(process.env, {
   NODE_ENV: 'development',
+  LOCAL_OWNER_PASSWORD_ONLY: 'true',
+  BIND_HOST: '127.0.0.1',
   DEV_PLAN_SWITCHING: 'true',
   MONGODB_URI: 'mongodb://127.0.0.1:27288/inspire_preview',
   PORT: '3001',

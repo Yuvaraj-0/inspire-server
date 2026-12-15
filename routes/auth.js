@@ -87,7 +87,7 @@ router.post('/login', throttle(12), async (req, res) => {
     if (user?.suspended || !user?.password || !(await user.matchPassword(password))) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
-    const token = signToken(user._id,user.sessionVersion);
+    const token = signToken(user._id, user.sessionVersion, 'password');
     res.json({ token, user: { id: user._id.toString(), email: user.email, role: user.role } });
   } catch (err) {
     res.status(500).json({ error: 'Account access failed' });

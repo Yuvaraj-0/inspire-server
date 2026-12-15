@@ -5,8 +5,8 @@ import User from '../models/User.js';
 const JWT_SECRET = process.env.JWT_SECRET;
 
 // Generate a signed JWT
-export function signToken(userId, version = 0) {
-  return jwt.sign({ id: userId, version }, JWT_SECRET, { expiresIn: '7d', jwtid:randomUUID() });
+export function signToken(userId, version = 0, authMethod) {
+  return jwt.sign({ id: userId, version, authMethod }, JWT_SECRET, { expiresIn: '7d', jwtid:randomUUID() });
 }
 
 // Protect route – attach req.user

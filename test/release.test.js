@@ -17,6 +17,8 @@ test('hosted settings reject mixed environments, mock providers and missing secr
     { JWT_SECRET: 'short' },
     { PLATFORM_MFA_KEY: config.JWT_SECRET },
     { DEV_PLAN_SWITCHING: 'true' },
+    { LOCAL_OWNER_PASSWORD_ONLY: 'true' },
+    { NODE_ENV: 'staging', LOCAL_OWNER_PASSWORD_ONLY: 'true' },
     { CLIENT_BASE_URL: 'http://localhost:8080' },
     { GOOGLE_OAUTH_CLIENT_ID: 'id' },
     { STORE_TEST_MERCHANTS: '{}' },

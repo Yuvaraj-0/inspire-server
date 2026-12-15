@@ -98,6 +98,50 @@ test('one-time owner bootstrap, role boundary, MFA challenge, replay and recover
   assert.equal(await User.countDocuments({ platformRole: 'owner' }), 1);
   assert.ok(await PlatformAudit.exists({ outcome: 'denied' }));
 });
+test('password-only owner access is restricted to the opted-in local preview', async (t) => {
+  const settings = {
+    NODE_ENV: 'development',
+    LOCAL_OWNER_PASSWORD_ONLY: 'true',
+    BIND_HOST: '127.0.0.1',
+    CLIENT_BASE_URL: 'http://127.0.0.1:8091',
+  };
+  const previous = Object.keys(settings).map((key) => [key, process.env[key]]);
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, settings);
+  owner.password = randomUUID();
+  const credentials = { email: owner.email, password: owner.password };
+  await owner.save();
+  await api('/auth/login', null, { ...credentials, password: randomUUID() }, 401);
+  const login = await api('/auth/login', null, credentials);
+  const { access } = await api(base + '/access', login);
+  assert.equal(access?.passwordOnly, true);
+  assert.equal(access.role, 'owner');
+  const verified = { token: login.token, proof: access.proof };
+  await api(base + '/records/users', verified);
+  await api(base + '/actions', verified, action(owner.id, 'suspend'), 409);
+  await api(base + '/session', login, undefined, 403);
+  await api(base + '/access', session(owner), undefined, 401);
+  await api(base + '/access', session(seller), undefined, 403);
+  await api(base + '/enroll', login, {}, 403);
+  const second = await api('/auth/login', null, credentials);
+  await api(base + '/session', { token: second.token, proof: access.proof }, undefined, 403);
+  for (const patch of [
+    { LOCAL_OWNER_PASSWORD_ONLY: 'false' },
+    { BIND_HOST: '0.0.0.0' },
+    { CLIENT_BASE_URL: 'https://example.test' },
+    { NODE_ENV: 'staging' },
+    { NODE_ENV: 'production' },
+  ]) {
+    Object.assign(process.env, settings, patch);
+    assert.equal((await api(base + '/access', login)).access, undefined);
+    await api(base + '/session', verified, undefined, 403);
+  }
+});
 test('roles, revocation, support privacy, moderation and complimentary access', async () => {
   const old = session(staff);
   await api(base + '/actions', auth, action(staff.id, 'role', 'support'));

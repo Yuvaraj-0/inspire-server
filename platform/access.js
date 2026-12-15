@@ -88,6 +88,26 @@ function recent(req) {
   return req.sessionClaims.iat * 1000 > Date.now() - 600000;
 }
 export const privileges = (req) => sections[req.user.platformRole] || [];
+function localOwner(req) {
+  return (
+    process.env.NODE_ENV === 'development' &&
+    process.env.LOCAL_OWNER_PASSWORD_ONLY === 'true' &&
+    process.env.BIND_HOST === '127.0.0.1' &&
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(process.env.CLIENT_BASE_URL) &&
+    req.socket.remoteAddress === '127.0.0.1' &&
+    !req.get('x-forwarded-for') && !req.get('forwarded') &&
+    User.db.host === '127.0.0.1' &&
+    req.user.platformRole === 'owner'
+  );
+}
+function grant(req, codes) {
+  const proof = jwt.sign(
+    { uid: req.user.id, session: req.sessionClaims.jti, role: req.user.platformRole },
+    key(req.localOwner ? 'local-owner' : 'proof'),
+    { audience: 'platform', expiresIn: '15m' },
+  );
+  return { proof, codes, role: req.user.platformRole, sections: privileges(req) };
+}
 export function authorize(section) {
   return async (req, res, next) => {
     if (!privileges(req).includes(section || req.params.section)) return deny(req);
@@ -98,6 +118,15 @@ export function secure(router) {
   router.use(async (req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
     if (!privileges(req).length) return deny(req);
+    req.localOwner = localOwner(req);
+    if (req.localOwner) {
+      const maxAge = req.method === 'GET' ? 900 : 600;
+      if (req.sessionClaims.authMethod !== 'password' ||
+          !(req.sessionClaims.iat * 1000 > Date.now() - maxAge * 1000)) {
+        return res.status(401).json({ error: 'Sign in again with your email and password' });
+      }
+      if (req.path === '/enroll' || req.path === '/verify') return deny(req, 'Use email and password locally');
+    }
     next();
   });
   const throttle = rateLimit({
@@ -107,6 +136,10 @@ export function secure(router) {
     message: { error: 'Too many attempts. Try again later.' },
   });
   router.get('/access', async (req, res) => {
+    if (req.localOwner) {
+      await audit(req, 'password-login', 'success');
+      return res.json({ access: { ...grant(req), passwordOnly: true } });
+    }
     const user = await User.findById(req.user.id).select('+platformFactor');
     res.json({ enrolled: !!user.platformFactor, recent: recent(req), role: user.platformRole });
   });
@@ -175,19 +208,16 @@ export function secure(router) {
     const saved = await User.updateOne(query, update);
     if (!saved.modifiedCount) return deny(req, 'Code invalid or already used');
     await audit(req, codes ? 'enroll' : code.length === 24 ? 'recovery' : 'mfa', 'success');
-    const proof = jwt.sign(
-      { uid: req.user.id, session: req.sessionClaims.jti, role: req.user.platformRole },
-      key(),
-      { audience: 'platform', expiresIn: '15m' },
-    );
-    res.json({ proof, codes, role: req.user.platformRole, sections: privileges(req) });
+    res.json(grant(req, codes));
   });
   router.use(async (req, res, next) => {
     let proof;
     try {
-      proof = jwt.verify(req.get('X-Platform-Proof'), key(), { audience: 'platform', algorithms: ['HS256'] });
+      proof = jwt.verify(req.get('X-Platform-Proof'), key(req.localOwner ? 'local-owner' : 'proof'), {
+        audience: 'platform', algorithms: ['HS256'],
+      });
     } catch {
-      return deny(req, 'Verify your authenticator again');
+      return deny(req, req.localOwner ? 'Sign in again' : 'Verify your authenticator again');
     }
     if (
       !proof.session ||
@@ -196,7 +226,7 @@ export function secure(router) {
       proof.role !== req.user.platformRole
     )
       return deny(req);
-    if (req.method !== 'GET' && (!recent(req) || Date.now() - proof.iat * 1000 > 300000))
+    if (!req.localOwner && req.method !== 'GET' && (!recent(req) || Date.now() - proof.iat * 1000 > 300000))
       return deny(req, 'Sign in and verify again for this change');
     next();
   });
