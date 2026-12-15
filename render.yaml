@@ -1,0 +1,34 @@
+# Isolated staging only. Use a database-specific Atlas account for inspire_staging.
+# Set MONGODB_URI with /inspire_staging before its query string. Never commit it.
+services:
+  - type: web
+    name: inspire-server-staging
+    runtime: node
+    plan: free
+    region: singapore
+    branch: codex/platform-release
+    autoDeployTrigger: "off"
+    buildCommand: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+    startCommand: 'API_ORIGIN="$RENDER_EXTERNAL_URL" exec node server.js'
+    healthCheckPath: /health/ready
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: staging
+      - key: BIND_HOST
+        value: "0.0.0.0"
+      - key: CLIENT_BASE_URL
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: EXPECTED_DATABASE
+        value: inspire_staging
+      - key: JWT_SECRET
+        generateValue: true
+      - key: PLATFORM_MFA_KEY
+        generateValue: true
+      - key: DEV_PLAN_SWITCHING
+        value: "false"
+      - key: BILLING_MODE
+        value: "off"
