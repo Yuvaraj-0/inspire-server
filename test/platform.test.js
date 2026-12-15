@@ -196,6 +196,7 @@ test('roles, revocation, support privacy, moderation and complimentary access', 
   await api(base + '/records/tickets', helper);
   await api(base + '/records/users', helper, undefined, 403);
   await api(base + '/actions', helper, action(seller.id, 'suspend'), 403);
+  await api(base + '/actions', helper, action(store.id, 'change-plan', 'premium', { scope: seller.id }), 403);
   await api(base + '/actions', auth, action(staff.id, 'role', 'none'));
   await api(base + '/records/tickets', helper, undefined, 401);
   await api(base + '/actions', auth, action(store.id, 'pause-store'));
@@ -213,6 +214,49 @@ test('roles, revocation, support privacy, moderation and complimentary access', 
   await api('/auth/me', session(other), undefined, 401);
   await api(base + '/actions', auth, action(other.id, 'restore'));
   await api('/auth/me', session(other), undefined, 401);
+});
+test('only the owner can assign store access and restore automatic billing without changing payments', async () => {
+  const user = await User.create({ email: 'managed@example.test' });
+  const shop = await Store.create({ ownerId: user.id, name: 'Managed', slug: 'managed' });
+  const login = session(user);
+  const sub = await Subscription.create({
+    userId: user.id, plan: 'basic', status: 'active', razorpaySubId: 'sub_managed',
+    currentPeriodEnd: new Date(Date.now() + 86400000),
+  });
+  const body = (value, extra) => action(shop.id, 'change-plan', value, { scope: user.id, ...extra });
+  const change = (value, extra, status) => api(base + '/actions', auth, body(value, extra), status);
+  await api(base + '/actions', login, body('premium'), 403);
+  await change('premium', { scope: seller.id }, 409);
+  await change('premium', { confirm: store.id }, 400);
+  await change('other', {}, 400);
+  await api('/api/store/me', login, { manualPlan: 'premium' }, 400, 'PUT');
+  assert.equal((await api('/api/billing/me', login)).plan, 'basic');
+  for (const [plan, limit] of [['premium', 500], ['basic', 100], ['free', 10]]) {
+    await change(plan);
+    const state = await api('/api/billing/me', login);
+    assert.equal(state.plan, plan);
+    assert.equal(state.status, 'manual');
+    assert.equal(state.automaticPlan, 'basic');
+    assert.equal(state.automaticStatus, 'active');
+    assert.equal(state.basicCheckout || state.premiumCheckout, false);
+    assert.equal((await api('/api/seller/overview', login)).limit, limit);
+    assert.equal((await api('/api/seller/support', login)).plan, plan);
+    assert.equal(Boolean(state.features.premiumTools), plan === 'premium');
+    assert.equal((await api('/api/billing/me', session(seller))).plan, 'free');
+    const found = await api(base + '/records/stores?q=managed', auth);
+    assert.equal(found.rows[0].plan, plan);
+    assert.equal(found.rows[0].planSource, 'manual');
+  }
+  await api('/api/billing/subscribe', login, {}, 409);
+  await api('/api/billing/subscribe/premium', login, {}, 409);
+  await change('automatic');
+  const restored = await api('/api/billing/me', login);
+  assert.equal(restored.plan, 'basic');
+  assert.equal(restored.status, 'active');
+  assert.deepEqual((await Subscription.findById(sub.id)).toObject(), sub.toObject());
+  assert.equal(await PlatformAudit.countDocuments({ action: 'change-plan', storeId: shop._id, outcome: 'success' }), 4);
+  await Subscription.deleteOne({ _id: sub._id });
+  await Store.deleteOne({ _id: shop._id });
 });
 test('two buyers competing for the last unit, cancellation and transaction rollback', async () => {
   const shirt = await Product.create({

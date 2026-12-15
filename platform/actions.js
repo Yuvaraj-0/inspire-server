@@ -5,6 +5,7 @@ import Store from '../models/Store.js';
 import Order from '../models/Order.js';
 import Product from '../models/Product.js';
 import Subscription from '../models/Subscription.js';
+import { planIds } from '../config/plans.js';
 import { Controls, Ticket, Notice, Incident } from './models.js';
 import { fail } from '../middleware/tenant.js';
 import { parse } from './records.js';
@@ -34,7 +35,7 @@ async function applyChange(Model, condition, patch) {
 }
 const account = ['suspend', 'restore', 'sign-out', 'role', 'recover'];
 const ticket = ['reply', 'note', 'resolve', 'reopen', 'priority', 'assign'];
-const stores = ['pause-store', 'resume-store', 'grant', 'revoke-grant', 'transfer'];
+const stores = ['pause-store', 'resume-store', 'grant', 'revoke-grant', 'transfer', 'change-plan'];
 function requireDate(until) {
   if (!until || Date.parse(until) <= Date.now() || Date.parse(until) > Date.now() + 366 * 86400000)
     throw fail(400, 'Select an end time within one year');
@@ -64,6 +65,19 @@ async function change(req, data, entry) {
   }
   if (stores.includes(action)) {
     entry.storeId = target;
+    if (action === 'change-plan') {
+      const plan = parse(z.enum([...planIds, 'automatic']), value);
+      // A confirmation for a previous owner must not change a transferred store.
+      const ownerId = parse(objectId, scope);
+      const previous = await Store.findOneAndUpdate(
+        { ...filter, ownerId },
+        plan === 'automatic' ? { $unset: { manualPlan: 1 } } : { $set: { manualPlan: plan } },
+        { runValidators: true, returnDocument: 'before' },
+      ).select('manualPlan');
+      if (!previous) throw fail(409, 'Store or seller changed. Refresh before continuing.');
+      entry.change = (previous.manualPlan || 'automatic') + ' → ' + plan;
+      return;
+    }
     if (action === 'transfer') {
       const newUser = parse(objectId, value);
       const store = await Store.findOne({ ...filter, legacy: { $ne: true }, isActive: false });
@@ -89,7 +103,7 @@ async function change(req, data, entry) {
       return applyChange(
         Store,
         { ...filter, isActive: false, ownerId: store.ownerId },
-        { $set: { ownerId: newUser }, $unset: { developmentPlan: 1, grantPlan: 1, grantUntil: 1 } },
+        { $set: { ownerId: newUser }, $unset: { developmentPlan: 1, grantPlan: 1, grantUntil: 1, manualPlan: 1 } },
       );
     }
     if (action === 'grant')

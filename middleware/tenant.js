@@ -25,14 +25,29 @@ export function developmentPlansEnabled() {
 }
 
 export async function planFor(userId) {
-  if (developmentPlansEnabled()) {
-    const store = await Store.findOne({ ownerId: userId }).select('+developmentPlan').lean();
-    return { ...capabilities(store?.developmentPlan), status: 'development', currentPeriodEnd: null };
+  const development = developmentPlansEnabled();
+  const [store, subscription] = await Promise.all([
+    Store.findOne({ ownerId: userId }).select('manualPlan developmentPlan grantPlan grantUntil').lean(),
+    development ? null : Subscription.findOne({ userId }).lean(),
+  ]);
+  const paid = subscriptionPlan(subscription);
+  let automatic;
+  if (development) {
+    automatic = { ...capabilities(store?.developmentPlan), status: 'development', currentPeriodEnd: null };
+  } else if (store?.grantPlan && store.grantUntil > new Date() && paid === 'free') {
+    automatic = { ...capabilities(store.grantPlan), status: 'complimentary', currentPeriodEnd: store.grantUntil };
+  } else {
+    automatic = {
+      ...capabilities(paid), requestedTier: subscription?.requestedTier || 'basic',
+      status: subscription?.status || 'inactive', currentPeriodEnd: subscription?.currentPeriodEnd || null,
+    };
   }
-  const [subscription,grant] = await Promise.all([Subscription.findOne({userId}),Store.findOne({ownerId:userId,grantUntil:{$gt:new Date()}}).select('+grantPlan +grantUntil')]);
-  if (grant?.grantPlan && subscriptionPlan(subscription)==='free') return {...capabilities(grant.grantPlan),status:'complimentary',currentPeriodEnd:grant.grantUntil};
-  return { ...capabilities(subscriptionPlan(subscription)), requestedTier:subscription?.requestedTier||'basic',
-    status: subscription?.status || 'inactive', currentPeriodEnd: subscription?.currentPeriodEnd || null };
+  // Access can be assigned independently of provider payments and expiring grants.
+  if (!store?.manualPlan) return automatic;
+  return {
+    ...capabilities(store.manualPlan), status: 'manual', currentPeriodEnd: null,
+    automaticPlan: automatic.plan, automaticStatus: automatic.status,
+  };
 }
 
 export async function checkProductLimit(req, res, next) {

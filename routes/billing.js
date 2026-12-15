@@ -37,25 +37,34 @@ export async function billingWebhook(req, res) {
 
 const router = Router();
 router.use(protect, getMyStore);
+const managedMessage = 'Your plan is managed by the platform. Contact support to change it.';
 router.post('/development-plan', async (req, res) => {
   if (!developmentPlansEnabled()) throw fail(404, 'Billing route not found');
   const plan = req.body?.plan;
   if (!isPlan(plan) || Object.keys(req.body).length !== 1 || Object.keys(req.query).length) {
     throw fail(400, 'Choose Free, Basic or Premium');
   }
-  const result = await Store.updateOne({ _id: req.store._id, ownerId: req.user._id }, { $set: { developmentPlan: plan } });
-  if (!result.matchedCount) throw fail(404, 'Store not found');
+  const result = await Store.updateOne(
+    { _id: req.store._id, ownerId: req.user._id, manualPlan: null },
+    { $set: { developmentPlan: plan } },
+  );
+  if (!result.matchedCount) throw fail(409, managedMessage);
   res.json({ plan });
 });
 router.get('/me', async (req, res) => {
   const [state, productCount] = await Promise.all([planFor(req.user._id), Product.countDocuments({ storeId: req.store._id })]);
+  const selfService = state.status !== 'manual';
+  const checkout = selfService && ready();
   res.set('Cache-Control','no-store').json({ ...state, plans: Object.values(plans),
-    basicCheckout:!!(ready()&&process.env.RAZOR_BASIC_PLAN_ID),premiumCheckout:!!(process.env.RAZOR_PREMIUM_PLAN_ID&&process.env.RAZOR_PREMIUM_PLAN_ID!==process.env.RAZOR_BASIC_PLAN_ID&&ready()),developmentSwitching: developmentPlansEnabled(), productCount, pending: pendingUpgrade(state.status),
+    basicCheckout: !!(checkout && process.env.RAZOR_BASIC_PLAN_ID),
+    premiumCheckout: !!(checkout && process.env.RAZOR_PREMIUM_PLAN_ID && process.env.RAZOR_PREMIUM_PLAN_ID !== process.env.RAZOR_BASIC_PLAN_ID),
+    developmentSwitching: selfService && developmentPlansEnabled(), productCount, pending: pendingUpgrade(state.status),
     whatsappConfigured: !!whatsappNumber(req.store.whatsapp) });
 });
 router.post(['/subscribe','/subscribe/premium'], async (req, res) => {
   if (developmentPlansEnabled()) throw fail(409, 'Use the development plan selector');
   if (Object.keys(req.body || {}).length || Object.keys(req.query).length) throw fail(400, 'No billing parameters are accepted');
+  if (await Store.exists({ _id: req.store._id, manualPlan: { $exists: true } })) throw fail(409, managedMessage);
   res.json(await startSubscription(req.user._id,req.path.endsWith('/premium')?'premium':'basic'));
 });
 export default router;

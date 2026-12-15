@@ -9,6 +9,7 @@ export const RESERVED_STORE_SLUGS = new Set([
 export const STORE_SLUG_PATTERN = /^[a-z0-9-]{3,30}$/;
 
 const storeSchema = new mongoose.Schema({
+  manualPlan: { type: String, enum: planIds, select: false },
   grantPlan: {type:String,enum:['basic','premium'],select:false},
   grantUntil: {type:Date,select:false},
   legacy: { type: Boolean },

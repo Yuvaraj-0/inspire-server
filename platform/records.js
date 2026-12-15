@@ -144,6 +144,11 @@ export async function listing(req, res) {
         ]);
         r.status = r.isActive ? 'Active' : 'Suspended';
         r.plan = effective.plan;
+        r.planSource = effective.status;
+        if (effective.status === 'manual') {
+          r.automaticPlan = effective.automaticPlan;
+          r.automaticStatus = effective.automaticStatus;
+        }
         r.usage = products + ' / ' + effective.limit;
         r.orders = orders;
         r.domain = domain?.host || null;
