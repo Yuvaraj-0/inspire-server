@@ -3,6 +3,7 @@ import 'dotenv/config';
 import {validateHost} from './config/release.js';
 import {transactions} from './services/inventory.js';
 import {background} from './services/jobs.js';
+import { marketingHooks } from './premium/audience.js';
 import {randomUUID} from 'node:crypto';
 import User from './models/User.js';
 import platform,{maintenance,notices} from './platform/router.js';
@@ -60,6 +61,8 @@ app.get('/health/live', (req, res) => {
   res.json({ ok: true });
 });
 app.get('/health/ready',(req,res)=>{const ok=mongoose.connection.readyState===1;res.status(ok?200:503).json({ok})});
+// Signed provider callbacks and browser unsubscribe forms have their own origin.
+app.use('/api/marketing', marketingHooks);
 app.use(cors({
   credentials: true,
   origin(origin, done) {

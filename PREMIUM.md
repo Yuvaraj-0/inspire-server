@@ -13,6 +13,25 @@ Start the API with a local database, a private JWT secret, `NODE_ENV=development
 7. Sign in as a customer and opt in on the store cart. In Marketing → Abandoned carts, set the local delay to zero and simulate the job. Links expire after 24 hours and require that customer account. The local preview sends no messages. Hosted delivery requires explicit opt-in and separate configuration. Uncheck reminders in the cart to opt out.
 8. Use Customers to filter by repeat purchases, inactivity of more than 90 days, reminder consent, guest checkout or lifetime purchases of ₹5,000 or more. Separate guest purchases stay separate. Lifetime value excludes cancellations and simulated transactions.
 
+## Marketing setup
+
+In development with `DEV_PLAN_SWITCHING=true`, sign in to a Premium storefront and open **Account → Settings**. Turn on email or WhatsApp offers. In **Dashboard → Marketing**, choose **Bulk email** or **Bulk WhatsApp**, save a draft and review the simulation. Preview subscriptions stay separate from real subscriptions. These simulations send no external messages. The cart uses its own checkbox and preview inbox.
+
+### Hosted delivery
+
+Use the server's secret manager. Set `CLIENT_BASE_URL` to the frontend origin and `API_ORIGIN` to the public API origin, both HTTPS without trailing slashes. Keep development plan switching off. Configure each channel separately, then restart the API. Verify with accounts you control before inviting customers.
+
+* **Email** uses [Resend](https://resend.com/docs/api-reference/emails/send-email). Set `EMAIL_FROM` to a sender on a verified domain, add `RESEND_API_KEY` and set `EMAIL_ENABLED=true`. Set `RECOVERY_EMAIL_ENABLED=true` for cart reminders and `MARKETING_EMAIL_ENABLED=true` for promotional campaigns. Either feature can run independently. A customer must verify their email and opt in separately for each. A purchase alone grants no consent.
+* **Abandoned carts** allow a delay from 10 minutes to 30 days and an optional coupon code. Create and activate the coupon in **Marketing → Coupons** first. The reminder includes the saved items and a single-use restore link valid for 24 hours. Customers sign in as the original account to restore. Stopping reminders leaves promotional subscriptions unchanged.
+* **WhatsApp** uses a shared Twilio WhatsApp sender. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_WHATSAPP_FROM` to the account SID, auth token and international sender number such as `+12025550110`. Use an [approved marketing template](https://www.twilio.com/docs/content/send-templates-created-with-the-content-template-builder) and set its HX identifier in `TWILIO_CONTENT_SID`. The template needs three variables in order, for example “Offers from {{1}}. {{2}} Shop here {{3}}. Reply STOP to stop all offers from this sender.” Configure the sender's incoming message webhook to POST to `<API_ORIGIN>/api/marketing/whatsapp` without a trailing slash, redirect or extra query parameters. The API checks the [Twilio signature](https://www.twilio.com/docs/usage/webhooks/webhooks-security). Set `WHATSAPP_MARKETING_ENABLED=true` when ready.
+* To join, a shopper sends the prefilled WhatsApp message within 15 minutes. The sending number becomes the subscriber. STOP removes that number across stores sharing this sender. Account settings apply to one store. Promotional emails have a store-specific unsubscribe link and one-click headers. Leave the inbound endpoints available for opt-outs.
+
+### Campaign operations
+
+The seller reviews the audience size, message and local time before confirming. Each campaign snapshots up to 5,000 opt-ins for one store and channel. The API checks consent, store access and plan again when processing. Cancelling stops remaining recipients. A submission already in progress may still complete.
+
+The API checks due work every minute while running, with up to 30 campaign recipients per run per process. Sleeping hosts delay delivery. Use an always-running API for time-sensitive campaigns. The provider acceptance count does not confirm inbox delivery. Check the provider log before resending anything marked failed or under review. Interrupted submissions are never automatically replayed.
+
 ## Data and API boundaries
 
 The seller tools use `/api/seller/premium` after JWT and store resolution. Storefront actions use `/api/public/:slug/premium`. Checkout quotes and COD orders retain the existing routes. Both use server-calculated prices and accept an optional coupon code. Order records store their discount snapshot. Coupon limits use an atomic version check and expiring holds. Store payment attempts expire after 15 minutes. Review photos and campaign artwork are downsampled into bounded JPEG data and saved with the corresponding record. Existing product, logo and website image upload paths remain unchanged.

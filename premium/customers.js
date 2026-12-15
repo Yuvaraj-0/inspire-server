@@ -16,6 +16,8 @@ const Recovery = model(
     items: Array,
     value: Number,
     last: Date,
+    checkAfter: Date,
+    demo: Boolean,
     state: String,
     token: String,
     optOut:String,
@@ -27,6 +29,7 @@ const Recovery = model(
 );
 Recovery.schema.index({state:1,updatedAt:1});
 Recovery.schema.index({state:1,consent:1,last:1});
+Recovery.schema.index({ state: 1, consent: 1, checkAfter: 1, last: 1 });
 Recovery.schema.index({optOut:1},{sparse:true});
 export async function completed(storeId, userId, order) {
   if (!userId) return;
@@ -47,12 +50,21 @@ export async function unsubscribe(req, res) {
   });
   res.json({ ok: true });
 }
+export const recoveryEnabled = () => !developmentPlansEnabled() && canMail() && process.env.RECOVERY_EMAIL_ENABLED === 'true';
+export function reminderText(store, row, prefs) {
+  const lines = row.items.slice(0, 10).map(i => i.name + ' × ' + i.quantity);
+  if (row.items.length > 10) lines.push('and ' + (row.items.length - 10) + ' more');
+  return store.name + ' · Your cart is waiting.\n' + lines.join('\n') +
+    (prefs?.incentive ? '\nTry ' + prefs.incentive + ' at checkout.' : '') +
+    (prefs?.footer ? '\n' + prefs.footer : '');
+}
 export function customers(shop, seller) {
   shop.get('/recovery', protect, async (req, res) =>
-    res.json({ preview:developmentPlansEnabled(), delivery:canMail()&&process.env.RECOVERY_EMAIL_ENABLED==='true',consent: !!(await Recovery.findOne(own(req)))?.consent }),
+    res.json({ preview:developmentPlansEnabled(), delivery:recoveryEnabled(), verified: !!req.user.verifiedAt,
+      consent: !!(await Recovery.findOne({ ...own(req), demo: developmentPlansEnabled() ? true : { $ne: true } }))?.consent }),
   );
   shop.put('/recovery', protect, async (req, res) => {
-    if(!developmentPlansEnabled()&&!(canMail()&&process.env.RECOVERY_EMAIL_ENABLED==='true'))throw fail(503,'Email reminders unavailable');
+    if (!developmentPlansEnabled() && !recoveryEnabled()) throw fail(503, 'Email reminders unavailable');
     const { consent, items, activity, cart } = read(
       z
         .object({
@@ -65,7 +77,7 @@ export function customers(shop, seller) {
       req.body,
     );
     const quote = items.length ? await checkoutQuote(combineLines(items), req.store.id) : null;
-    const current = await Recovery.findOne(own(req));
+    const current = await Recovery.findOne({ ...own(req), demo: developmentPlansEnabled() ? true : { $ne: true } });
     if (activity && (!current?.consent || (current.state === 'recovered' && !quote)))
       return res.json({ ok: true });
     if (activity && current.state === 'recovered' && cart === current.cart) return res.json({ ok: true });
@@ -81,13 +93,14 @@ export function customers(shop, seller) {
       {
         $set: {
           consent,
+          demo: developmentPlansEnabled(),
           cart,
           items: quote?.items || [],
           value: quote?.totalAmount || 0,
           last: new Date(),
           state: quote ? 'waiting' : 'empty',
         },
-        $unset: { order: 1, token: 1, message: 1 },
+        $unset: { order: 1, token: 1, message: 1, checkAfter: 1 },
       },
       { upsert: !activity },
     );
@@ -116,10 +129,10 @@ export function customers(shop, seller) {
   seller.get('/recovery', async (req, res) => {
     const p = await preferences.findOne(scope(req));
     const demo = developmentPlansEnabled();
-    const rows = await Recovery.find({ ...scope(req), consent: true, state: { $ne: 'empty' } })
+    const rows = await Recovery.find({ ...scope(req), demo: demo ? true : { $ne: true }, consent: true, state: { $ne: 'empty' } })
       .select('items value last state order expires message' + (demo ? ' token' : ''))
       .sort({ last: -1 });
-    res.json({ demo, delivery:canMail()&&process.env.RECOVERY_EMAIL_ENABLED==='true', delay: p?.delay ?? 60, incentive: p?.incentive || '', rows });
+    res.json({ demo, delivery: recoveryEnabled(), delay: p?.delay ?? 60, incentive: p?.incentive || '', rows });
   });
   seller.put('/recovery', async (req, res) => {
     await preference(
@@ -138,6 +151,7 @@ export function customers(shop, seller) {
         req.body,
       ),
     );
+    await Recovery.updateMany({ ...scope(req), state: 'waiting' }, { $unset: { checkAfter: 1 } });
     res.json({ ok: true });
   });
   seller.post('/recovery/preview', async (req, res) => {
@@ -145,6 +159,7 @@ export function customers(shop, seller) {
     const p = await preferences.findOne(scope(req));
     const rows = await Recovery.find({
       ...scope(req),
+      demo: true,
       consent: true,
       state: 'waiting',
       last: { $lte: new Date(Date.now() - (p?.delay ?? 60) * 60000) },
@@ -157,13 +172,7 @@ export function customers(shop, seller) {
         continue;
       }
       if (!(await planFor(req.store.ownerId)).features.premiumTools) break;
-      const message =
-        req.store.name +
-        ' · Your cart is waiting. ' +
-        row.items.map((i) => i.name + ' × ' + i.quantity).join(', ') +
-        (p?.incentive ? ' · Try ' + p.incentive + ' at checkout.' : '') +
-        ' ' +
-        (p?.footer || '');
+      const message = reminderText(req.store, row, p);
       const result = await Recovery.updateOne(
         { ...scope(req), _id: row.id, last: row.last, consent: true, state: 'waiting' },
         {

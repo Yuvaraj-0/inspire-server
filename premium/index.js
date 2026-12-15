@@ -10,6 +10,7 @@ import { identity } from './identity.js';
 import { studio } from './ai.js';
 import { reports } from './analytics.js';
 import { customers } from './customers.js';
+import { broadcasts } from './broadcasts.js';
 export const shop = Router(),
   seller = Router();
 for (const router of [shop, seller]) {
@@ -32,6 +33,7 @@ identity(seller);
 studio(seller);
 reports(seller);
 customers(shop, seller);
+broadcasts(seller);
 for (const router of [shop, seller])
   router.use((err, req, res, next) => {
     if (err.code === 11000) return res.status(409).json({ error: 'Already exists. Refresh and try again.' });

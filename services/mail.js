@@ -10,7 +10,7 @@ export const canMail = () =>
     process.env.EMAIL_ENABLED === 'true' &&
     process.env.CLIENT_BASE_URL?.startsWith('https://')
   );
-export async function mail(to, subject, text, key) {
+export async function mail(to, subject, text, key, unsubscribe) {
   if (!canMail()) throw fail(503, 'Email is not configured');
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -20,7 +20,11 @@ export async function mail(to, subject, text, key) {
       'Content-Type': 'application/json',
       'Idempotency-Key': key,
     },
-    body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text }),
+    body: JSON.stringify({ from: process.env.EMAIL_FROM, to: [to], subject, text,
+      ...(unsubscribe && { headers: {
+        'List-Unsubscribe': '<' + unsubscribe + '>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      } }),
+    }),
   });
   if (!r.ok) throw fail(503, 'Mail delivery is temporarily unavailable');
 }

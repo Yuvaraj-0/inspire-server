@@ -26,6 +26,9 @@ test('hosted settings reject mixed environments, mock providers and missing secr
     { STORE_TEST_MERCHANTS: '{}' },
     { BILLING_MODE: 'live' },
     { EMAIL_ENABLED: 'true' },
+    { RECOVERY_EMAIL_ENABLED: 'true' },
+    { MARKETING_EMAIL_ENABLED: 'true' },
+    { WHATSAPP_MARKETING_ENABLED: 'true' },
     { AI_ENABLED: 'true' },
     { EXPECTED_DATABASE: 'inspire_preview' },
   ])

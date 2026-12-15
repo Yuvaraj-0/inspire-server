@@ -9,6 +9,7 @@ import { delivery } from '../services/storeCheckout.js';
 import Customer from '../models/Customer.js';
 import User from '../models/User.js';
 import Order from '../models/Order.js';
+import { preferences as marketingPreferences } from '../premium/audience.js';
 
 const router = Router();
 const scope = (req) => ({ userId: req.user._id, storeId: req.store._id });
@@ -16,6 +17,8 @@ router.use(protect, (req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
   next();
 });
+
+marketingPreferences(router);
 
 function parse(schema, input) {
   const result = schema.safeParse(input);

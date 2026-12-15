@@ -1,3 +1,8 @@
+export function whatsappConfigured(e) {
+  return !!e.TWILIO_AUTH_TOKEN?.trim() && /^AC[a-f0-9]{32}$/i.test(e.TWILIO_ACCOUNT_SID) &&
+    /^HX[a-f0-9]{32}$/i.test(e.TWILIO_CONTENT_SID) && /^\+[1-9]\d{7,14}$/.test(e.TWILIO_WHATSAPP_FROM);
+}
+
 // Applied when starting a hosted API. Test suites import app without starting a host.
 export function validateHost(e = process.env) {
   if (!['production', 'staging'].includes(e.NODE_ENV)) return;
@@ -72,6 +77,8 @@ export function validateHost(e = process.env) {
   }
   if (e.EMAIL_ENABLED === 'true' && (!e.RESEND_API_KEY || !e.EMAIL_FROM)) reject('EMAIL_ENABLED');
   if (e.RECOVERY_EMAIL_ENABLED === 'true' && e.EMAIL_ENABLED !== 'true') reject('RECOVERY_EMAIL_ENABLED');
+  if (e.MARKETING_EMAIL_ENABLED === 'true' && e.EMAIL_ENABLED !== 'true') reject('MARKETING_EMAIL_ENABLED');
+  if (e.WHATSAPP_MARKETING_ENABLED === 'true' && !whatsappConfigured(e)) reject('WHATSAPP_MARKETING_ENABLED');
   if (e.AI_ENABLED === 'true' && (!e.OPENAI_API_KEY || !e.OPENAI_MODEL)) reject('AI_ENABLED');
   if (e.BIND_HOST && !['127.0.0.1', '0.0.0.0'].includes(e.BIND_HOST)) reject('BIND_HOST');
 }
