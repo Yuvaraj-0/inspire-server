@@ -24,6 +24,8 @@ services:
         sync: false
       - key: EXPECTED_DATABASE
         value: inspire_staging
+      - key: STAGING_OWNER_PASSWORD_ONLY
+        value: "true"
       - key: JWT_SECRET
         generateValue: true
       - key: PLATFORM_MFA_KEY

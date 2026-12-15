@@ -30,6 +30,10 @@ export function validateHost(e = process.env) {
   for (const name of ['JWT_SECRET', 'PLATFORM_MFA_KEY'])
     if (e[name].length < 32 || /example|changeme|fixture/i.test(e[name])) reject(name);
   if (e.JWT_SECRET === e.PLATFORM_MFA_KEY) reject('PLATFORM_MFA_KEY');
+  if (e.STAGING_OWNER_PASSWORD_ONLY === 'true' &&
+      (e.NODE_ENV !== 'staging' || e.EXPECTED_DATABASE !== 'inspire_staging')) {
+    reject('STAGING_OWNER_PASSWORD_ONLY');
+  }
   if (
     e.DEV_PLAN_SWITCHING === 'true' ||
     e.LOCAL_OWNER_PASSWORD_ONLY === 'true' ||

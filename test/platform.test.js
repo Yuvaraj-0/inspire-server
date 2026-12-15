@@ -98,7 +98,7 @@ test('one-time owner bootstrap, role boundary, MFA challenge, replay and recover
   assert.equal(await User.countDocuments({ platformRole: 'owner' }), 1);
   assert.ok(await PlatformAudit.exists({ outcome: 'denied' }));
 });
-test('password-only owner access is restricted to the opted-in local preview', async (t) => {
+test('local owner access requires the isolated preview settings', async (t) => {
   const settings = {
     NODE_ENV: 'development',
     LOCAL_OWNER_PASSWORD_ONLY: 'true',
@@ -140,6 +140,51 @@ test('password-only owner access is restricted to the opted-in local preview', a
     Object.assign(process.env, settings, patch);
     assert.equal((await api(base + '/access', login)).access, undefined);
     await api(base + '/session', verified, undefined, 403);
+  }
+});
+test('staging grants password access only to the pinned owner in the selected database', async (t) => {
+  const settings = {
+    NODE_ENV: 'staging',
+    STAGING_OWNER_PASSWORD_ONLY: 'true',
+    EXPECTED_DATABASE: database,
+  };
+  const previous = Object.keys(settings).map((key) => [key, process.env[key]]);
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, settings);
+  const password = randomUUID();
+  owner.password = password;
+  await owner.save();
+  const login = await api('/auth/login', null, { email: owner.email, password });
+  const { access } = await api(base + '/access', login);
+  assert.equal(access?.passwordOnly, true);
+  assert.equal(access.role, 'owner');
+  const grant = { token: login.token, proof: access.proof };
+  await api(base + '/session', grant);
+  await api(base + '/records/users', grant);
+  await api(base + '/session', login, undefined, 403);
+  await api(base + '/access', session(owner), undefined, 401);
+  await api(base + '/access', session(seller), undefined, 403);
+  await api(base + '/enroll/', login, {}, 403);
+  await api(base + '/verify', login, {}, 403);
+  const analyst = await User.create({email:'preview-analyst@example.test', password, platformRole:'analyst'});
+  const signedIn = await api('/auth/login', null, { email: analyst.email, password });
+  assert.equal((await api(base + '/access', signedIn)).access, undefined);
+  await api(base + '/session', signedIn, undefined, 403);
+  for (const patch of [
+    { STAGING_OWNER_PASSWORD_ONLY: 'false' },
+    { EXPECTED_DATABASE: 'another_database' },
+    { NODE_ENV: 'production' },
+  ]) {
+    Object.assign(process.env, settings, patch);
+    const challenge = await api(base + '/access', login);
+    assert.equal(challenge.access, undefined);
+    assert.equal(challenge.enrolled, true);
+    await api(base + '/session', grant, undefined, 403);
   }
 });
 test('roles, revocation, support privacy, moderation and complimentary access', async () => {

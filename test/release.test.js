@@ -19,6 +19,8 @@ test('hosted settings reject mixed environments, mock providers and missing secr
     { DEV_PLAN_SWITCHING: 'true' },
     { LOCAL_OWNER_PASSWORD_ONLY: 'true' },
     { NODE_ENV: 'staging', LOCAL_OWNER_PASSWORD_ONLY: 'true' },
+    { STAGING_OWNER_PASSWORD_ONLY: 'true', EXPECTED_DATABASE: 'inspire_staging' },
+    { NODE_ENV: 'staging', STAGING_OWNER_PASSWORD_ONLY: 'true', EXPECTED_DATABASE: 'shop' },
     { CLIENT_BASE_URL: 'http://localhost:8080' },
     { GOOGLE_OAUTH_CLIENT_ID: 'id' },
     { STORE_TEST_MERCHANTS: '{}' },
@@ -29,4 +31,7 @@ test('hosted settings reject mixed environments, mock providers and missing secr
   ])
     assert.throws(() => validateHost({ ...config, ...patch }));
   assert.doesNotThrow(() => validateHost({ ...config, NODE_ENV: 'staging', BILLING_MODE: 'sandbox' }));
+  assert.doesNotThrow(() => validateHost({
+    ...config, NODE_ENV: 'staging', STAGING_OWNER_PASSWORD_ONLY: 'true', EXPECTED_DATABASE: 'inspire_staging',
+  }));
 });

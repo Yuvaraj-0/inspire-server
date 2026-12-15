@@ -4,7 +4,9 @@
 
 The platform console lives at `/super-admin`. The legacy shop still uses `/admin` and sellers still use `/dashboard`. A login can own a store without becoming a platform operator. A customer profile belongs to one store. A guest order has no login identity. Email alone never grants order access.
 
-The isolated `npm run preview:local` environment enables `LOCAL_OWNER_PASSWORD_ONLY=true`. Its owner signs in with email and password and opens the console directly. Lock signs out. Sign in again after 15 minutes, or after 10 minutes for changes. This mode requires development, a loopback API and client, and local MongoDB. Staging and production reject this flag. Staff and hosted owners still use the authenticator flow below.
+The isolated `npm run preview:local` environment enables `LOCAL_OWNER_PASSWORD_ONLY=true` with a loopback API, client and local MongoDB. Staging and production reject this local flag.
+
+The Render staging Blueprint enables `STAGING_OWNER_PASSWORD_ONLY=true` for the sole owner of `inspire_staging`. In either password-only environment, sign in with email and password to open the console directly. Lock signs out. Sign in again after 15 minutes, or after 10 minutes for changes. Anyone with the owner password can access the console in these environments. To restore the authenticator requirement, set the staging flag to `"false"` in the Blueprint and deploy. Existing authenticator settings remain intact. Staff and production owners always use the authenticator flow below.
 
 1. Create or verify the chosen login using the ordinary sign-in flow. Independently verify its immutable MongoDB user ID in the intended database. A seller support contact or legacy administrator is never an automatic owner.
 2. Set independent random `JWT_SECRET` and `PLATFORM_MFA_KEY` secrets in the host manager. Keep a protected recoverable copy of the MFA key. Replacing it without re-enrollment makes existing factors unreadable. Keep application and database clocks synchronized.

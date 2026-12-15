@@ -52,7 +52,13 @@ app.use((req,res,next)=>{
  }
  next();
 });
-app.get('/health/live',(req,res)=>res.json({ok:true}));
+app.get('/health/live', (req, res) => {
+  const revision = process.env.RENDER_GIT_COMMIT;
+  if (process.env.NODE_ENV === 'staging' && /^[a-f0-9]{40}$/.test(revision)) {
+    res.set('X-Release', revision.slice(0, 12));
+  }
+  res.json({ ok: true });
+});
 app.get('/health/ready',(req,res)=>{const ok=mongoose.connection.readyState===1;res.status(ok?200:503).json({ok})});
 app.use(cors({
   credentials: true,
