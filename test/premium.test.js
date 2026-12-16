@@ -2,6 +2,7 @@ import { before, after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID, createHmac } from 'node:crypto';
 import mongoose from 'mongoose';
+import dns from 'node:dns/promises';
 Object.assign(process.env, {
   DOTENV_CONFIG_PATH: '/dev/null',
   JWT_SECRET: randomUUID(),
@@ -297,6 +298,96 @@ test('a late confirmation returns the winning receipt and commits the coupon onc
   assert.equal(discount.claims[0].until, null);
   await api(path, other, { requestId, outcome: 'successful' }, 'POST', 404);
   await api('/api/public/amber/confirm-payment/' + init.intent, buyer, { requestId, outcome: 'successful' }, 'POST', 404);
+});
+
+test('custom storefronts require DNS, hosting, premium access and a matching public origin', async t => {
+  const saved = { ...process.env };
+  const config = { STOREFRONT_VERCEL_TOKEN: randomUUID(), STOREFRONT_VERCEL_PROJECT: 'prj_test',
+    STOREFRONT_VERCEL_TEAM: 'team_test', SSL_READY_DOMAINS: '', PLATFORM_DOMAINS: 'platform.in' };
+  Object.assign(process.env, config);
+  t.after(() => {
+    for (const key of Object.keys(config)) {
+      if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
+    }
+  });
+  const host = 'shop.brand.in';
+  const path = s + '/domain';
+  const lookup = '/api/domains/resolve/' + host;
+  const client = await User.create({ email: 'domain@example.test' });
+  const ds = await Store.create({ slug: 'canvas', name: 'Canvas', ownerId: client.id, manualPlan: 'basic' });
+  const original = globalThis.fetch;
+  let txt = '', ready = false, attached = 0, removed = 0;
+  t.mock.method(dns, 'resolveTxt', async name => {
+    assert.equal(name, '_inspire.' + host);
+    return [[txt.slice(0, 10), txt.slice(10)]];
+  });
+  t.mock.method(globalThis, 'fetch', async (dest, options) => {
+    const u = new URL(dest);
+    if (u.origin === url) return original(dest, options);
+    assert.equal(u.origin, 'https://api.vercel.com');
+    assert.equal(u.searchParams.get('teamId'), 'team_test');
+    if (options.method === 'POST') {
+      assert.equal(u.pathname, '/v10/projects/prj_test/domains');
+      assert.deepEqual(JSON.parse(options.body), { name: host });
+      attached++;
+    } else if (options.method === 'DELETE') {
+      assert.equal(u.pathname, '/v9/projects/prj_test/domains/' + host);
+      removed++;
+      return new Response(null, {status:204});
+    } else if (u.pathname.endsWith('/config')) {
+      return Response.json({ misconfigured: !ready, recommendedCNAME: [{rank:1, value:'cname.test.'}] });
+    }
+    return Response.json({ name:host, verified:true });
+  });
+  await api(path, client, {host}, 'POST', 403);
+  const plan = manualPlan => Store.updateOne({ _id: ds.id }, { manualPlan });
+  await plan('premium');
+  for (const invalid of ['brand.vercel.app','app.platform.in','https://brand.in']) {
+    await api(path, client, {host:invalid}, 'POST', 400);
+  }
+  const pending = await api(path, client, { host:' Shop.BRAND.in ' });
+  assert.equal(pending.host, host);
+  await api(path, owner, {host}, 'POST', 409);
+  await api(lookup, null, null, 'GET', 404);
+  await api(path + '/check', client, {}, 'POST', 409);
+  assert.equal(attached, 0);
+  txt = pending.challenge;
+  const pendingDns = await api(path + '/check', client, {});
+  assert.equal(pendingDns.dns.cname, 'cname.test.');
+  await api(lookup, null, null, 'GET', 404);
+  ready = true;
+  assert.equal((await api(path + '/check', client, {})).status, 'Connected');
+  assert.equal(attached, 1);
+  assert.equal((await api(lookup)).slug, 'canvas');
+  assert.equal((await api('/api/store/me', client)).customDomain, host);
+  const origin = 'https://' + host;
+  const shop = '/api/public/canvas/website';
+  const response = await fetch(url + shop, {headers:{origin}});
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('access-control-allow-origin'), origin);
+  assert.equal(response.headers.get('access-control-allow-credentials'), null);
+  assert.equal((await fetch(url + shop, { method:'OPTIONS', headers:{origin,'access-control-request-method':'GET'} })).status, 204);
+  for (const blocked of [root, s + '/domain', '/api/store/me']) {
+    await api(blocked, null, null, 'GET', 403, {origin});
+  }
+  await api(shop, client, null, 'GET', 403, {origin});
+  await api(shop, null, null, 'GET', 403, {origin:'https://other.brand.in'});
+  await api(shop, null, null, 'GET', 403, {origin:'http://' + host});
+  txt = '';
+  await api(lookup, null, null, 'GET', 404);
+  assert.equal((await api(path, client)).mapping.status, 'Check TXT record');
+  txt = pending.challenge;
+  await Store.updateOne({ _id: ds.id }, { isActive:false });
+  await api(lookup, null, null, 'GET', 404);
+  await Store.updateOne({ _id: ds.id }, { isActive:true, slug:'canvas-two' });
+  assert.equal((await api(lookup)).slug, 'canvas-two');
+  await plan('free');
+  await api(lookup, null, null, 'GET', 404);
+  assert.equal((await api('/api/store/me', client)).customDomain, undefined);
+  await api('/api/store/domain', client, null, 'DELETE');
+  assert.equal(removed, 1);
+  await plan('premium');
+  await api(lookup, null, null, 'GET', 404);
 });
 
 test('test subscription requires verified matched Premium plan, development fallback disabled', async (t) => {

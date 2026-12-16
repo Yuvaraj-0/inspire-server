@@ -2,9 +2,12 @@ import mongoose from 'mongoose';
 
 const subscriptionSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, unique: true, index: true },
-  requestedTier: {type:String,enum:['basic','premium']},
+  requestedTier: { type: String, match: /^[a-z][a-z0-9-]{1,39}$/ },
+  providerPlanId: String,
+  monthlyPrice: Number,
+  verifiedPlan: Boolean,
   verifiedPremium: Boolean,
-  plan: { type: String, enum: ['free', 'basic','premium'], default: 'free', required: true },
+  plan: { type: String, match: /^[a-z][a-z0-9-]{1,39}$/, default: 'free', required: true },
   razorpaySubId: { type: String, default: null },
   attemptId: String,
   attemptStartedAt: Date,

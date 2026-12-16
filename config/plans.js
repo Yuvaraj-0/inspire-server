@@ -25,5 +25,8 @@ export function capabilities(id) {
 export function subscriptionPlan(subscription) {
   if(subscription?.status!=='active'||!(subscription.currentPeriodEnd>new Date()))return 'free';
   if(subscription.plan==='premium'&&subscription.razorpaySubId&&subscription.requestedTier==='premium'&&subscription.verifiedPremium)return 'premium';
+  if (!isPlan(subscription.plan) && subscription.razorpaySubId && subscription.verifiedPlan &&
+      subscription.providerPlanId && subscription.requestedTier === subscription.plan)
+    return subscription.plan;
   return subscription.plan==='basic'?'basic':'free';
 }

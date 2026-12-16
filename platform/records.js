@@ -144,6 +144,7 @@ export async function listing(req, res) {
         ]);
         r.status = r.isActive ? 'Active' : 'Suspended';
         r.plan = effective.plan;
+        r.planName = effective.planName;
         r.planSource = effective.status;
         if (effective.status === 'manual') {
           r.automaticPlan = effective.automaticPlan;

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Ledger, Incident } from './models.js';
 import Subscription from '../models/Subscription.js';
 import Store from '../models/Store.js';
+import { defaultProvider } from '../models/BillingCatalog.js';
 import { plans } from '../config/plans.js';
 import { fail } from '../middleware/tenant.js';
 const valid = (v) => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(v);
@@ -34,7 +35,7 @@ export async function subscriptionEvent(event, mode, provider) {
   if (!sub) return;
   const tier = sub.requestedTier || 'basic';
   if (
-    entity.plan_id !== (tier === 'premium' ? process.env.RAZOR_PREMIUM_PLAN_ID : process.env.RAZOR_BASIC_PLAN_ID)
+    entity.plan_id !== (sub.providerPlanId || defaultProvider(tier))
   )
     return;
   const store = await Store.findOne({ ownerId: sub.userId }).select('_id');
@@ -59,7 +60,7 @@ export async function subscriptionEvent(event, mode, provider) {
     charge.id !== payment.id ||
     !['captured', 'refunded'].includes(charge.status) ||
     charge.currency !== 'INR' ||
-    charge.amount !== plans[tier].price * 100 ||
+    charge.amount !== (sub.monthlyPrice ?? plans[tier]?.price) * 100 ||
     charge.amount !== payment.amount
   )
     throw fail(409, 'Charge requires reconciliation');

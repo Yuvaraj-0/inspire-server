@@ -1,4 +1,5 @@
-import { capabilities, subscriptionPlan } from '../config/plans.js';
+import { catalog, benefits } from '../models/BillingCatalog.js';
+import { plans, subscriptionPlan } from '../config/plans.js';
 import Store from '../models/Store.js';
 import Product from '../models/Product.js';
 import Subscription from '../models/Subscription.js';
@@ -24,28 +25,31 @@ export function developmentPlansEnabled() {
   return process.env.NODE_ENV === 'development' && process.env.DEV_PLAN_SWITCHING === 'true';
 }
 
-export async function planFor(userId) {
+export async function planFor(userId, knownCatalog) {
   const development = developmentPlansEnabled();
-  const [store, subscription] = await Promise.all([
+  const [list, store, subscription] = await Promise.all([
+    knownCatalog || catalog(),
     Store.findOne({ ownerId: userId }).select('manualPlan developmentPlan grantPlan grantUntil').lean(),
     development ? null : Subscription.findOne({ userId }).lean(),
   ]);
   const paid = subscriptionPlan(subscription);
   let automatic;
   if (development) {
-    automatic = { ...capabilities(store?.developmentPlan), status: 'development', currentPeriodEnd: null };
+    automatic = { ...benefits(list, store?.developmentPlan), status: 'development', currentPeriodEnd: null };
   } else if (store?.grantPlan && store.grantUntil > new Date() && paid === 'free') {
-    automatic = { ...capabilities(store.grantPlan), status: 'complimentary', currentPeriodEnd: store.grantUntil };
+    automatic = { ...benefits(list, store.grantPlan), status: 'complimentary', currentPeriodEnd: store.grantUntil };
   } else {
     automatic = {
-      ...capabilities(paid), requestedTier: subscription?.requestedTier || 'basic',
+      ...benefits(list, paid),
+      subscriptionPrice: subscription && (subscription.monthlyPrice ?? plans[subscription.requestedTier || 'basic']?.price),
+      requestedTier: subscription?.requestedTier || 'basic',
       status: subscription?.status || 'inactive', currentPeriodEnd: subscription?.currentPeriodEnd || null,
     };
   }
   // Access can be assigned independently of provider payments and expiring grants.
   if (!store?.manualPlan) return automatic;
   return {
-    ...capabilities(store.manualPlan), status: 'manual', currentPeriodEnd: null,
+    ...benefits(list, store.manualPlan), status: 'manual', currentPeriodEnd: null,
     automaticPlan: automatic.plan, automaticStatus: automatic.status,
   };
 }

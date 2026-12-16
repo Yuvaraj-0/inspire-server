@@ -5,7 +5,7 @@ import Store from '../models/Store.js';
 import Order from '../models/Order.js';
 import Product from '../models/Product.js';
 import Subscription from '../models/Subscription.js';
-import { planIds } from '../config/plans.js';
+import { catalog } from '../models/BillingCatalog.js';
 import { Controls, Ticket, Notice, Incident } from './models.js';
 import { fail } from '../middleware/tenant.js';
 import { parse } from './records.js';
@@ -66,7 +66,9 @@ async function change(req, data, entry) {
   if (stores.includes(action)) {
     entry.storeId = target;
     if (action === 'change-plan') {
-      const plan = parse(z.enum([...planIds, 'automatic']), value);
+      const plan = value;
+      if (plan !== 'automatic' && !(await catalog()).items.some(p => p.id === plan && p.listed))
+        throw fail(400, 'Choose a listed plan or automatic access');
       // A confirmation for a previous owner must not change a transferred store.
       const ownerId = parse(objectId, scope);
       const previous = await Store.findOneAndUpdate(
@@ -98,6 +100,8 @@ async function change(req, data, entry) {
           409,
           'Pause a non-legacy store, resolve payments and choose an active account without a store or subscription',
         );
+      if (await mongoose.models.StoreDomain.exists({ storeId: target }))
+        throw fail(409, 'Disconnect the store domain before transferring ownership');
       if (process.env.STORE_LIVE_MERCHANTS?.includes(target) || process.env.STORE_TEST_MERCHANTS?.includes(target))
         throw fail(409, 'Disconnect the existing merchant first');
       return applyChange(

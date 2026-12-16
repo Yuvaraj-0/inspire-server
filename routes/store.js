@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import Store, { RESERVED_STORE_SLUGS, STORE_SLUG_PATTERN } from '../models/Store.js';
+import { connectedHost, disconnect, domainInfo } from '../premium/identity.js';
 import { protect } from '../middleware/auth.js';
-import { fail } from '../middleware/tenant.js';
+import { fail, getMyStore } from '../middleware/tenant.js';
 
 const router = Router();
 const editable = new Set(['name', 'slug', 'whatsapp', 'logo']);
@@ -31,6 +32,8 @@ function readSettings(body) {
 }
 
 router.use(protect);
+router.get('/domain', getMyStore, domainInfo);
+router.delete('/domain', getMyStore, disconnect);
 
 router.get('/slug-available', async (req, res) => {
   const slug = normalizeSlug(req.query.slug);
@@ -47,7 +50,8 @@ router.post('/', async (req, res) => {
 router.get('/me', async (req, res) => {
   const store = await Store.findOne({ ownerId: req.user._id });
   if (!store) throw fail(404, 'Store not found');
-  res.json(store);
+  const host = await connectedHost(store);
+  res.json(host ? { ...store.toJSON(), customDomain: host } : store);
 });
 
 router.put('/me', async (req, res) => {
@@ -57,7 +61,8 @@ router.put('/me', async (req, res) => {
     { ownerId: req.user._id }, { $set: fields }, { returnDocument: 'after', runValidators: true }
   );
   if (!store) throw fail(404, 'Store not found');
-  res.json(store);
+  const host = await connectedHost(store);
+  res.json(host ? { ...store.toJSON(), customDomain: host } : store);
 });
 
 router.use((error, req, res, next) => {

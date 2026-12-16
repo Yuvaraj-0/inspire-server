@@ -1,5 +1,4 @@
 import mongoose from 'mongoose';
-import { planIds } from '../config/plans.js';
 
 export const RESERVED_STORE_SLUGS = new Set([
   'admin', 'api', 'www', 'app', 'login', 'signup', 'dashboard', 's',
@@ -9,12 +8,12 @@ export const RESERVED_STORE_SLUGS = new Set([
 export const STORE_SLUG_PATTERN = /^[a-z0-9-]{3,30}$/;
 
 const storeSchema = new mongoose.Schema({
-  manualPlan: { type: String, enum: planIds, select: false },
+  manualPlan: { type: String, match: /^[a-z][a-z0-9-]{1,39}$/, select: false },
   grantPlan: {type:String,enum:['basic','premium'],select:false},
   grantUntil: {type:Date,select:false},
   legacy: { type: Boolean },
   sellerCategories: { type: [String], select: false, default: undefined },
-  developmentPlan: { type: String, enum: planIds, select: false },
+  developmentPlan: { type: String, match: /^[a-z][a-z0-9-]{1,39}$/, select: false },
   ownerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, unique: true, index: true },
   name: { type: String, required: true, trim: true, maxlength: 100 },
   slug: {

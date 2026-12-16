@@ -105,7 +105,8 @@ export async function recurring(now = new Date()) {
         status: 'active',
         currentPeriodEnd: { $gt: now },
         razorpaySubId: { $type: 'string' },
-        $or: [{ plan: 'basic' }, { plan: 'premium', verifiedPremium: true, requestedTier: 'premium' }],
+        $or: [{ plan: 'basic' }, { plan: 'premium', verifiedPremium: true, requestedTier: 'premium' },
+          { plan: { $nin: ['free', 'basic', 'premium'] }, verifiedPlan: true, providerPlanId: { $type: 'string' }, $expr: { $eq: ['$plan', '$requestedTier'] } }],
       },
     },
     {

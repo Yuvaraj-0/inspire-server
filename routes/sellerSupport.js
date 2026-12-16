@@ -13,7 +13,7 @@ function number(value = '') {
 export default function sellerSupport(deliver) {
   const router = Router();
   router.get('/', async (req, res) => {
-    const { plan } = await planFor(req.store.ownerId);
+    const { tier: plan } = await planFor(req.store.ownerId);
     const email = z.string().trim().email().safeParse(process.env.SELLER_SUPPORT_EMAIL);
     const channels = { email: email.success ? email.data : null };
     if (plan === 'basic' || plan === 'premium') channels.whatsapp = number(process.env.SELLER_SUPPORT_WHATSAPP);

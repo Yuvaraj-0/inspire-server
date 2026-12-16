@@ -2,7 +2,8 @@ import {billingConfig,billingProvider,ready} from '../services/platformBilling.j
 import {incident,subscriptionEvent,refundEvent} from '../platform/ledger.js';
 import { Router } from 'express';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { plans, isPlan } from '../config/plans.js';
+import { plans } from '../config/plans.js';
+import { catalog, providerFor } from '../models/BillingCatalog.js';
 import Product from '../models/Product.js';
 import Store from '../models/Store.js';
 import { protect } from '../middleware/auth.js';
@@ -14,7 +15,7 @@ const events = new Set(['activated','charged','halted','cancelled','completed','
 
 export async function billingWebhook(req, res) {
   const {webhook:secret,account,mode}=billingConfig();
-  if (!secret || !(process.env.RAZOR_BASIC_PLAN_ID||process.env.RAZOR_PREMIUM_PLAN_ID)) throw fail(503, 'Billing webhook is not configured');
+  if (!secret) throw fail(503, 'Billing webhook is not configured');
   const signature = req.get('x-razorpay-signature');
   if (!Buffer.isBuffer(req.body) || !/^[a-f0-9]{64}$/i.test(signature || '') ||
       !timingSafeEqual(createHmac('sha256', secret).update(req.body).digest(), Buffer.from(signature, 'hex'))) {
@@ -41,8 +42,8 @@ const managedMessage = 'Your plan is managed by the platform. Contact support to
 router.post('/development-plan', async (req, res) => {
   if (!developmentPlansEnabled()) throw fail(404, 'Billing route not found');
   const plan = req.body?.plan;
-  if (!isPlan(plan) || Object.keys(req.body).length !== 1 || Object.keys(req.query).length) {
-    throw fail(400, 'Choose Free, Basic or Premium');
+  if (!(await catalog()).items.some(p => p.id === plan && p.listed) || Object.keys(req.body).length !== 1 || Object.keys(req.query).length) {
+    throw fail(400, 'Choose a listed plan');
   }
   const result = await Store.updateOne(
     { _id: req.store._id, ownerId: req.user._id, manualPlan: null },
@@ -52,19 +53,28 @@ router.post('/development-plan', async (req, res) => {
   res.json({ plan });
 });
 router.get('/me', async (req, res) => {
-  const [state, productCount] = await Promise.all([planFor(req.user._id), Product.countDocuments({ storeId: req.store._id })]);
+  const list = await catalog();
+  const [state, productCount] = await Promise.all([planFor(req.user._id, list), Product.countDocuments({ storeId: req.store._id })]);
   const selfService = state.status !== 'manual';
   const checkout = selfService && ready();
-  res.set('Cache-Control','no-store').json({ ...state, plans: Object.values(plans),
-    basicCheckout: !!(checkout && process.env.RAZOR_BASIC_PLAN_ID),
-    premiumCheckout: !!(checkout && process.env.RAZOR_PREMIUM_PLAN_ID && process.env.RAZOR_PREMIUM_PLAN_ID !== process.env.RAZOR_BASIC_PLAN_ID),
+  const pending = pendingUpgrade(state.status);
+  const offers = list.items.filter(p => p.listed || p.id === state.plan || (pending && p.id === state.requestedTier))
+    .map(p => {
+      const resume = pending && p.id === state.requestedTier;
+      return { id: p.id, name: p.name, tier: p.tier, productLimit: p.productLimit, features: plans[p.tier].features,
+        price: resume ? state.subscriptionPrice : p.price,
+        checkout: checkout && (resume || !!(p.listed && providerFor(p, billingConfig().mode))) };
+    });
+  res.set('Cache-Control','no-store').json({ ...state, plans: offers, revision: list.revision,
+    basicCheckout: offers.find(p => p.id === 'basic').checkout,
+    premiumCheckout: offers.find(p => p.id === 'premium').checkout,
     developmentSwitching: selfService && developmentPlansEnabled(), productCount, pending: pendingUpgrade(state.status),
     whatsappConfigured: !!whatsappNumber(req.store.whatsapp) });
 });
-router.post(['/subscribe','/subscribe/premium'], async (req, res) => {
+router.post(['/subscribe','/subscribe/premium','/subscribe/:id/:revision'], async (req, res) => {
   if (developmentPlansEnabled()) throw fail(409, 'Use the development plan selector');
   if (Object.keys(req.body || {}).length || Object.keys(req.query).length) throw fail(400, 'No billing parameters are accepted');
   if (await Store.exists({ _id: req.store._id, manualPlan: { $exists: true } })) throw fail(409, managedMessage);
-  res.json(await startSubscription(req.user._id,req.path.endsWith('/premium')?'premium':'basic'));
+  res.json(await startSubscription(req.user._id, req.params.id || (req.path.endsWith('/premium')?'premium':'basic'), req.params.revision));
 });
 export default router;

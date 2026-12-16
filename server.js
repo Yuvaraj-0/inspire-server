@@ -63,12 +63,15 @@ app.get('/health/live', (req, res) => {
 app.get('/health/ready',(req,res)=>{const ok=mongoose.connection.readyState===1;res.status(ok?200:503).json({ok})});
 // Signed provider callbacks and browser unsubscribe forms have their own origin.
 app.use('/api/marketing', marketingHooks);
-app.use(cors({
-  credentials: true,
-  origin(origin, done) {
-    if (!origin || origin === clientOrigin) return done(null, true);
-    done(fail(403, 'Origin is not allowed'));
-  },
+import { resolveDomain, storefrontOrigin } from './premium/identity.js';
+app.use(cors((req, done) => {
+  const origin = req.get('origin');
+  if (!origin || origin === clientOrigin) return done(null, { origin: true, credentials: true });
+  // A seller domain only gets its public store. Authentication stays on the platform origin.
+  storefrontOrigin(req, origin).then(ok => {
+    if (!ok) return done(fail(403, 'Origin is not allowed'));
+    done(null, { origin, credentials: false, allowedHeaders: ['Content-Type'], methods: ['GET', 'POST'] });
+  }).catch(() => done(fail(403, 'Store domain unavailable')));
 }));
 import {merchantHook} from './premium/payments.js';
 app.post('/api/merchant/:storeId/webhook',express.raw({type:'application/json'}),merchantHook);
@@ -83,7 +86,7 @@ app.get('/', (req, res) => {
 });
 
 app.use('/auth', authRoutes);
-import {resolveDomain} from './premium/identity.js';
+
 app.get('/api/domains/resolve/:host',resolveDomain);
 app.use('/api/public', publicStore);
 app.use('/api/billing', billingRoutes);

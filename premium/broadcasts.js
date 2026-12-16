@@ -5,6 +5,7 @@ import { model, oid, read, record, scope, found, text } from './core.js';
 import { fail, planFor } from '../middleware/tenant.js';
 import Store from '../models/Store.js';
 import User from '../models/User.js';
+import { connectedHost } from './identity.js';
 import { mail } from '../services/mail.js';
 
 const Broadcast = model('Broadcast', {
@@ -99,7 +100,8 @@ async function deliver(row, store) {
   if (row.mode === 'preview') return 'simulated';
   if (row.channel === 'email' && (!user.verifiedAt || user.email !== contact.address)) return 'skipped';
   const name = store.name.replace(/\s+/g, ' ');
-  const link = process.env.CLIENT_BASE_URL + '/s/' + store.slug + '/products';
+  const host = await connectedHost(store);
+  const link = (host ? 'https://' + host : process.env.CLIENT_BASE_URL + '/s/' + store.slug) + '/products';
   if (row.channel === 'email') {
     const stop = process.env.API_ORIGIN + '/api/marketing/unsubscribe?token=' + contact.unsubscribe;
     await mail(user.email, name + ' · ' + row.subject,

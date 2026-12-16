@@ -14,7 +14,7 @@ router.use((req, res, next) => {
 });
 
 async function load(store) {
-  const [record, { plan }] = await Promise.all([
+  const [record, { tier: plan }] = await Promise.all([
     StoreContent.findOne({ storeId: store._id }).select('draft revision updatedAt lastPublishedAt published.template published.fallbackTemplate').lean(),
     planFor(store.ownerId),
   ]);

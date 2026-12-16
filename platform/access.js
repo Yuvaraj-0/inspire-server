@@ -21,6 +21,7 @@ const sections = {
     'stores',
     'products',
     'orders',
+    'plans',
     'subscriptions',
     'payments',
     'revenue',

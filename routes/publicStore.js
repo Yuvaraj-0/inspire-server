@@ -26,7 +26,7 @@ router.param('slug', async (req, res, next, slug) => {
   if (!STORE_SLUG_PATTERN.test(slug) || RESERVED_STORE_SLUGS.has(slug)) throw fail(404, 'Store not found');
   const service=/^\/[a-z0-9-]+\/(?:confirm-payment\/|account\/orders(?:\/|$)|recovery$)/.test(req.path);
   req.store = await Store.findOne({ slug, ...(service?{}:{isActive:true}) }).select('name slug logo ownerId whatsapp');
-  if (!req.store) throw fail(404, 'Store not found');
+  if (!req.store || (req.mappedStore && !req.store._id.equals(req.mappedStore))) throw fail(404, 'Store not found');
   next();
 });
 
@@ -43,7 +43,7 @@ router.get('/:slug', async (req, res) => {
 });
 
 router.get('/:slug/website', async (req, res) => {
-  const [record, { plan, features }] = await Promise.all([
+  const [record, { tier: plan, features }] = await Promise.all([
     StoreContent.findOne({ storeId: req.store._id }).select('published -_id').lean(),
     planFor(req.store.ownerId),
   ]);

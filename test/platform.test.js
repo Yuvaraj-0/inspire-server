@@ -194,6 +194,8 @@ test('roles, revocation, support privacy, moderation and complimentary access', 
   staff = await User.findById(staff.id);
   const helper = await enroll(staff);
   await api(base + '/records/tickets', helper);
+  await api(base + '/plans', helper, undefined, 403);
+  await api(base + '/plans', helper, {}, 403);
   await api(base + '/records/users', helper, undefined, 403);
   await api(base + '/actions', helper, action(seller.id, 'suspend'), 403);
   await api(base + '/actions', helper, action(store.id, 'change-plan', 'premium', { scope: seller.id }), 403);
@@ -480,4 +482,81 @@ test('operations reflects a verified backup signal, stale orders and resolution'
   const cleared = await api(base + '/records/operations?status=open', auth);
   assert.equal(cleared.meta.backupSignal, 'Recent');
   assert.ok(!cleared.rows.some((r) => ['orders-over-48h', 'backup-signal'].includes(r.kind)));
+});
+
+test('owner catalog edits, sandbox checkout, retained renewals and custom plan limits', async t => {
+  const original = { ...process.env };
+  Object.assign(process.env, {
+    BILLING_MODE: 'sandbox', RAZOR_TEST_API_KEY: 'rzp_test_catalog', RAZOR_KEY_SECRET: randomUUID(),
+    RAZOR_WEBHOOK_SECRET: randomUUID(), RAZOR_BASIC_PLAN_ID: 'plan_default',
+  });
+  t.after(() => {
+    for (const k of ['BILLING_MODE', 'RAZOR_TEST_API_KEY','RAZOR_KEY_SECRET','RAZOR_WEBHOOK_SECRET','RAZOR_BASIC_PLAN_ID']) {
+      if (original[k] === undefined) delete process.env[k]; else process.env[k] = original[k];
+    }
+  });
+  const { getRazorpay } = await import('../routes/checkout.js');
+  const provider = getRazorpay();
+  const plans = { plan_studio: 79900, plan_new: 89900 };
+  t.mock.method(provider.plans, 'fetch', async id => ({
+    id, period: 'monthly', interval: 1, item: { currency: 'INR', amount: plans[id] },
+  }));
+  const remote = { id: 'sub_studio', status: 'created' };
+  t.mock.method(provider.subscriptions, 'create', async body => Object.assign(remote, body));
+  t.mock.method(provider.subscriptions, 'fetch', async () => remote);
+  const path = base + '/plans';
+  const user = await User.create({ email: 'studio@example.test' });
+  const shop = await Store.create({ name: 'Studio', slug: 'studio', ownerId: user.id });
+  const who = session(user);
+  const create = { id: 'studio', name: 'Studio', tier: 'premium', productLimit: 1, listed: true,
+    price: 799, providerId: 'plan_studio', create: true, revision: 0, reason: 'Small premium store' };
+  await api(path, who, undefined, 403);
+  await api(path, who, create, 403);
+  await api(path, session(owner), create, 403);
+  await api(path, auth, { ...create, productLimit: 0 }, 400);
+  await api(path, auth, { ...create, id: 'free', tier: 'free', create: false }, 400);
+  await api(path, auth, { ...create, providerId: 'plan_new' }, 503);
+  await api(path, auth, create, 201);
+  await api(path, auth, create, 409);
+  const billing = () => api('/api/billing/me', who);
+  const data = await billing();
+  assert.equal(data.plans.at(-1).checkout, true);
+  assert.equal(data.plans.at(-1).providerId, undefined);
+  await api('/api/billing/subscribe/studio/0', who, {}, 409);
+  await api('/api/billing/subscribe/studio/1', who, { price: 1 }, 400);
+  await api('/api/billing/subscribe/studio/1', who, {});
+  assert.equal(remote.plan_id, 'plan_studio');
+  assert.equal((await billing()).plan, 'free');
+  const edit = { ...create, create: false, revision: 1, price: 899, providerId: 'plan_new' };
+  await api(path, auth, edit);
+  await api(path, auth, edit, 409);
+  assert.equal((await billing()).plans.at(-1).price, 799);
+  const { syncWebhook } = await import('../services/billing.js');
+  Object.assign(remote, { status: 'active', current_end: Math.floor(Date.now() / 1000) + 3600 });
+  await syncWebhook({ ...remote, plan_id: 'plan_new' });
+  assert.equal((await billing()).plan, 'free');
+  await syncWebhook(remote);
+  const current = await billing();
+  assert.deepEqual([current.plan, current.subscriptionPrice, current.limit, current.features.premiumTools],
+    ['studio', 799, 1, true]);
+  assert.equal(current.plans.at(-1).price, 899);
+  assert.equal((await api('/api/seller/website', who)).templates.length, 10);
+  const product = { name: 'Bag', category: 'Blue', basePrice: 100 };
+  await api('/api/seller/products', who, product, 201);
+  await api('/api/seller/products', who, product, 402);
+  await api(path, auth, { ...edit, revision: 2, listed: false });
+  assert.equal((await billing()).plan, 'studio');
+  assert.equal((await api('/api/billing/me', session(seller))).plans.some(p => p.id === 'studio'), false);
+  await api(base + '/actions', auth, action(shop.id, 'change-plan', 'studio', { scope: user.id }), 400);
+  assert.equal(await PlatformAudit.countDocuments({ action: 'edit-plan', target: 'studio', outcome: 'success' }), 2);
+  const second = await User.create({ email: 'catalog@example.test' });
+  await Store.create({ name: 'Catalog', slug: 'plan-catalog', ownerId: second.id });
+  const next = session(second);
+  await api('/api/billing/subscribe/studio/3', next, {}, 409);
+  await api(path, auth, { ...edit, revision: 3, id: 'basic', name: 'Essential', tier: 'basic',
+    productLimit: 80, price: 399, providerId: '' });
+  const changed = (await api('/api/billing/me', next)).plans.find(p => p.id === 'basic');
+  assert.deepEqual([changed.name, changed.price, changed.productLimit, changed.checkout], ['Essential', 399, 80, false]);
+  await api('/api/billing/subscribe/basic/4', next, {}, 503);
+  assert.equal(await Subscription.exists({ userId: second.id }), null);
 });
