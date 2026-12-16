@@ -172,7 +172,14 @@ test('exact CORS, preflight, Helmet and sanitized JSON errors', async () => {
   await api('/admin/notifications', { status: 401 });
 });
 
-test('Google state and redirect, existing and new accounts, per-route retry headers', async () => {
+test('Google state and redirect, existing and new accounts, per-route retry headers', async t => {
+  const saved = process.env.PUBLIC_STOREFRONT_URL;
+  const shopping = 'https://storefront.example.org';
+  process.env.PUBLIC_STOREFRONT_URL = shopping;
+  t.after(() => {
+    if (saved === undefined) delete process.env.PUBLIC_STOREFRONT_URL;
+    else process.env.PUBLIC_STOREFRONT_URL = saved;
+  });
   const strategy = passport._strategy('google');
   let googleId = randomUUID();
   let email = 'google@example.test';
@@ -183,12 +190,12 @@ test('Google state and redirect, existing and new accounts, per-route retry head
   for (const existing of [false, true]) {
     if (existing) { email = 'buyer@example.test'; googleId = randomUUID(); }
     const count = await User.countDocuments();
-    const start = await redirect('/auth/google');
+    const start = await redirect(existing ? '/auth/google?site=storefront' : '/auth/google?site=https://bad.example.org');
     const state = new URL(start.headers.get('location')).searchParams.get('state');
     const cookie = start.headers.get('set-cookie').split(';')[0];
     const end = await redirect('/auth/google/callback?code=synthetic&state=' + state, { Cookie: cookie });
     const target = new URL(end.headers.get('location'));
-    assert.equal(target.origin, origin);
+    assert.equal(target.origin, existing ? shopping : origin);
     assert.equal(target.search, '');
     const token = new URLSearchParams(target.hash.slice(1)).get('token');
     assert.equal((await api('/auth/me', { token })).email, email);

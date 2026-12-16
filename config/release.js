@@ -18,7 +18,9 @@ export function validateHost(e = process.env) {
     throw Error('Unsafe or missing configuration for ' + name);
   };
   for (const name of required) if (!e[name]) reject(name);
-  for (const name of ['CLIENT_BASE_URL', 'API_ORIGIN']) {
+  const origins = ['CLIENT_BASE_URL', 'API_ORIGIN'];
+  if (e.PUBLIC_STOREFRONT_URL) origins.push('PUBLIC_STOREFRONT_URL');
+  for (const name of origins) {
     let url;
     try {
       url = new URL(e[name]);

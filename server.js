@@ -70,6 +70,8 @@ app.use(cors((req, done) => {
   // A seller domain only gets its public store. Authentication stays on the platform origin.
   storefrontOrigin(req, origin).then(ok => {
     if (!ok) return done(fail(403, 'Origin is not allowed'));
+    if (origin === process.env.PUBLIC_STOREFRONT_URL)
+      return done(null, { origin, credentials: false, allowedHeaders: ['Content-Type', 'Authorization'] });
     done(null, { origin, credentials: false, allowedHeaders: ['Content-Type'], methods: ['GET', 'POST'] });
   }).catch(() => done(fail(403, 'Store domain unavailable')));
 }));

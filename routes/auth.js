@@ -101,7 +101,7 @@ router.post('/email/request',throttle(5),async(req,res)=>{
  if(!['reset','verify'].includes(purpose)||typeof email!=='string'||email.length>254)return res.status(400).json({error:'Enter an email address'});
  const user=await User.findOne({email});
  res.status(202).json({ok:true});
- sendChallenge(user,purpose).catch(()=>console.error('Account mail delivery failed'));
+ sendChallenge(user, purpose, !!process.env.PUBLIC_STOREFRONT_URL && req.get('origin') === process.env.PUBLIC_STOREFRONT_URL).catch(()=>console.error('Account mail delivery failed'));
 });
 router.post('/email/confirm',throttle(10),async(req,res)=>{
  if(req.body?.purpose==='unsubscribe')await optOut(req.body.token);
@@ -117,19 +117,23 @@ router.get('/me', protect, (req, res) => {
 });
 
 router.get('/google', throttle(20), (req, res, next) => {
-  if (!googleEnabled) return res.redirect(failed);
-  const state = randomBytes(32).toString('hex');
+  // Bind the fixed callback destination to the random state and its HTTP-only cookie.
+  const publicLogin = req.query.site === 'storefront' && !!process.env.PUBLIC_STOREFRONT_URL;
+  if (!googleEnabled) return res.redirect(publicLogin ? process.env.PUBLIC_STOREFRONT_URL + '/auth/callback?error=google_failed' : failed);
+  const state = (publicLogin ? 'shop-' : '') + randomBytes(32).toString('hex');
   res.cookie('google_state', state, { ...cookie, maxAge: 10 * 60_000 });
   passport.authenticate('google', { scope: ['email', 'profile'], session: false, state })(req, res, next);
 });
 
 router.get('/google/callback', throttle(20), (req, res, next) => {
-  const state = /(?:^|; )google_state=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
+  const state = /(?:^|; )google_state=((?:shop-)?[a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
   res.clearCookie('google_state', cookie);
   if (!googleEnabled || !state || state !== req.query.state) return res.redirect(failed);
+  const site = state.startsWith('shop-') ? process.env.PUBLIC_STOREFRONT_URL : CLIENT_URL;
+  if (!site) return res.redirect(failed);
   passport.authenticate('google', { session: false }, (err, user) => {
-    if (err || !user) return res.redirect(failed);
-    res.set('Cache-Control', 'no-store').redirect(CLIENT_URL + '/auth/callback#token=' + signToken(user._id,user.sessionVersion));
+    if (err || !user) return res.redirect(site + '/auth/callback?error=google_failed');
+    res.set('Cache-Control', 'no-store').redirect(site + '/auth/callback#token=' + signToken(user._id,user.sessionVersion));
   })(req, res, next);
 });
 

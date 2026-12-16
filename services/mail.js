@@ -28,7 +28,7 @@ export async function mail(to, subject, text, key, unsubscribe) {
   });
   if (!r.ok) throw fail(503, 'Mail delivery is temporarily unavailable');
 }
-export async function sendChallenge(user, purpose) {
+export async function sendChallenge(user, purpose, storefront = false) {
   if (!canMail()) throw fail(503, 'Email is not configured');
   if (!user || user.suspended || user.platformRole || !user.password) return;
   const token = randomBytes(32).toString('hex');
@@ -42,7 +42,7 @@ export async function sendChallenge(user, purpose) {
       user.email,
       purpose === 'verify' ? 'Verify your Inspire email' : 'Reset your Inspire password',
       'Open this link within 15 minutes. If you did not request it, ignore this email.\n' +
-        process.env.CLIENT_BASE_URL +
+        (storefront && process.env.PUBLIC_STOREFRONT_URL || process.env.CLIENT_BASE_URL) +
         '/account-access#' +
         purpose +
         '=' +

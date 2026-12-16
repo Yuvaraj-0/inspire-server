@@ -44,14 +44,22 @@ router.get('/slug-available', async (req, res) => {
 router.post('/', async (req, res) => {
   const fields = readSettings(req.body);
   await Store.init();
-  res.status(201).json(await Store.create({ ...fields, ownerId: req.user._id }));
+  const store = await Store.create({ ...fields, ownerId: req.user._id });
+  res.status(201).json(await settings(store, true));
 });
+
+async function settings(store, created = false) {
+  const result = store.toJSON();
+  const host = !created && await connectedHost(store);
+  if (host) result.customDomain = host;
+  if (process.env.PUBLIC_STOREFRONT_URL) result.publicUrl = process.env.PUBLIC_STOREFRONT_URL + '/s/' + store.slug;
+  return result;
+}
 
 router.get('/me', async (req, res) => {
   const store = await Store.findOne({ ownerId: req.user._id });
   if (!store) throw fail(404, 'Store not found');
-  const host = await connectedHost(store);
-  res.json(host ? { ...store.toJSON(), customDomain: host } : store);
+  res.set('Cache-Control', 'no-store').json(await settings(store));
 });
 
 router.put('/me', async (req, res) => {
@@ -61,8 +69,7 @@ router.put('/me', async (req, res) => {
     { ownerId: req.user._id }, { $set: fields }, { returnDocument: 'after', runValidators: true }
   );
   if (!store) throw fail(404, 'Store not found');
-  const host = await connectedHost(store);
-  res.json(host ? { ...store.toJSON(), customDomain: host } : store);
+  res.set('Cache-Control', 'no-store').json(await settings(store));
 });
 
 router.use((error, req, res, next) => {

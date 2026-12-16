@@ -101,7 +101,7 @@ async function deliver(row, store) {
   if (row.channel === 'email' && (!user.verifiedAt || user.email !== contact.address)) return 'skipped';
   const name = store.name.replace(/\s+/g, ' ');
   const host = await connectedHost(store);
-  const link = (host ? 'https://' + host : process.env.CLIENT_BASE_URL + '/s/' + store.slug) + '/products';
+  const link = (host ? 'https://' + host : (process.env.PUBLIC_STOREFRONT_URL || process.env.CLIENT_BASE_URL) + '/s/' + store.slug) + '/products';
   if (row.channel === 'email') {
     const stop = process.env.API_ORIGIN + '/api/marketing/unsubscribe?token=' + contact.unsubscribe;
     await mail(user.email, name + ' · ' + row.subject,

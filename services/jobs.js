@@ -52,7 +52,7 @@ async function sendReminder(row) {
     { $set: { state: 'sending', token, optOut: hash(opt), expires: new Date(Date.now() + 86400000) } },
   );
   if (!claimed) return;
-  const url = process.env.CLIENT_BASE_URL;
+  const url = process.env.PUBLIC_STOREFRONT_URL || process.env.CLIENT_BASE_URL;
   const guard = { _id: row.id, consent: true, token, state: 'sending' };
   if (!(await Recovery.exists(guard))) return;
   try {

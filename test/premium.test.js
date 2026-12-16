@@ -303,7 +303,8 @@ test('a late confirmation returns the winning receipt and commits the coupon onc
 test('custom storefronts require DNS, hosting, premium access and a matching public origin', async t => {
   const saved = { ...process.env };
   const config = { STOREFRONT_VERCEL_TOKEN: randomUUID(), STOREFRONT_VERCEL_PROJECT: 'prj_test',
-    STOREFRONT_VERCEL_TEAM: 'team_test', SSL_READY_DOMAINS: '', PLATFORM_DOMAINS: 'platform.in' };
+    STOREFRONT_VERCEL_TEAM: 'team_test', SSL_READY_DOMAINS: '', PLATFORM_DOMAINS: 'platform.in',
+    PUBLIC_STOREFRONT_URL: 'https://customer-site.vercel.app' };
   Object.assign(process.env, config);
   t.after(() => {
     for (const key of Object.keys(config)) {
@@ -358,7 +359,18 @@ test('custom storefronts require DNS, hosting, premium access and a matching pub
   ready = true;
   assert.equal((await api(path + '/check', client, {})).status, 'Connected');
   assert.equal(attached, 1);
-  assert.equal((await api(lookup)).slug, 'canvas');
+  const customer = config.PUBLIC_STOREFRONT_URL;
+  const mapping = await api(lookup);
+  assert.equal(mapping.slug, 'canvas');
+  assert.equal(mapping.platform, customer);
+  assert.equal((await api('/api/store/me', client)).publicUrl, customer + '/s/canvas');
+  const trusted = { origin: customer };
+  await api('/api/public/canvas/website', null, null, 'GET', 200, trusted);
+  await api('/auth/me', client, null, 'GET', 200, trusted);
+  for (const page of ['/api/seller/premium/domain', '/api/store/me', '/api/super-admin/plans', '/api/billing/me']) {
+    await api(page, client, null, 'GET', 403, trusted);
+  }
+  await api('/auth/me', client, null, 'GET', 403, { origin:'https://other.vercel.app' });
   assert.equal((await api('/api/store/me', client)).customDomain, host);
   const origin = 'https://' + host;
   const shop = '/api/public/canvas/website';

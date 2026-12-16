@@ -25,6 +25,7 @@ function allowed(host) {
   const platform = new URL(process.env.CLIENT_BASE_URL || 'http://localhost:8080').hostname;
   return ![
     platform,
+    ...(process.env.PUBLIC_STOREFRONT_URL ? [new URL(process.env.PUBLIC_STOREFRONT_URL).hostname] : []),
     'localhost', 'vercel.app', 'onrender.com',
     ...(process.env.API_ORIGIN ? [new URL(process.env.API_ORIGIN).hostname] : []),
     'local',
@@ -72,11 +73,16 @@ async function matchDomain(host) {
 export async function resolveDomain(req, res) {
   const host = read(hostname, req.params.host);
   const store = await matchDomain(host);
-  const platform = new URL(process.env.CLIENT_BASE_URL || 'http://localhost:8080').origin;
+  const platform = new URL(process.env.PUBLIC_STOREFRONT_URL || process.env.CLIENT_BASE_URL || 'http://localhost:8080').origin;
   res.set('Cache-Control', 'no-store').json({ slug: store.slug, platform });
 }
 
 export async function storefrontOrigin(req, origin) {
+  if (origin === process.env.PUBLIC_STOREFRONT_URL) {
+    // This platform-owned origin can serve customer accounts. Seller domains only receive guest access below.
+    return req.path.startsWith('/api/public/') ||
+      /^\/auth\/(?:register|login|me|providers|email\/(?:config|request|confirm))$/.test(req.path);
+  }
   let url;
   try { url = new URL(origin); } catch { return false; }
   const host = url.hostname;
