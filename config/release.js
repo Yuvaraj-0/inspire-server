@@ -17,6 +17,7 @@ export function validateHost(e = process.env) {
   const reject = (name) => {
     throw Error('Unsafe or missing configuration for ' + name);
   };
+  if (e.IMAGE_STORAGE === 'local') reject('IMAGE_STORAGE');
   for (const name of required) if (!e[name]) reject(name);
   const origins = ['CLIENT_BASE_URL', 'API_ORIGIN'];
   if (e.PUBLIC_STOREFRONT_URL) origins.push('PUBLIC_STOREFRONT_URL');

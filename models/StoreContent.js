@@ -1,3 +1,4 @@
+import { localImageUrl } from '../config/localImages.js';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 
@@ -78,7 +79,7 @@ function httpsLink(...domains) {
       domains.some(domain => url.hostname === domain || url.hostname === 'www.' + domain));
   }).default('');
 }
-const image = httpsLink(); // additionally checked against the store's upload records on save
+const image = z.union([httpsLink(), z.string().refine(localImageUrl)]).default(''); // additionally checked against the store's upload records on save
 export function linkedCategory(link) {
   if (!/^\/products\?category=[^&#]+$/.test(link)) return null;
   const value = new URLSearchParams(link.slice(link.indexOf('?'))).get('category');
@@ -111,6 +112,8 @@ export const websiteSchema = z.object({
     subheading: optionalText(500), ...button, textAlignment: z.enum(['left', 'center', 'right']).default('left'),
   }),
   homepage: group({
+    autoplay: enabled, slideSeconds: z.number().int().min(4).max(12).default(6),
+    customOrder: disabled,
     featuredProductIds: z.array(productId).max(100).refine(unique).default([]),
     featuredCategorySections: z.array(z.object({
       category, displayName: optionalText(100), image,

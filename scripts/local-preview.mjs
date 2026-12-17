@@ -28,10 +28,11 @@ Object.assign(process.env, {
   PLATFORM_MFA_KEY:parse(readFileSync(keyFile)).PLATFORM_MFA_KEY||process.env.PLATFORM_MFA_KEY||'',
 });
 
+await import('./preview-images.mjs');
+
 // Never load the main database, payment or session settings into this preview.
 const settings = existsSync('.env') ? parse(readFileSync('.env')) : {};
 for (const name of [
-  'CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_SECRET',
   'SELLER_SUPPORT_EMAIL', 'SELLER_SUPPORT_PHONE', 'SELLER_SUPPORT_WHATSAPP', 'SELLER_SUPPORT_WHATSAPP_USERNAME',
 ]) {
   if (settings[name]) process.env[name] = settings[name];

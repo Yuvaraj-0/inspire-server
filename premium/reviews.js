@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { verifyInlinePhoto } from '../services/image.js';
 import { inlinePhoto, model, oid, id, read, found, scope, own, record, text } from './core.js';
 import { protect } from '../middleware/auth.js';
 import { fail } from '../middleware/tenant.js';
@@ -96,21 +97,24 @@ export function reviews(shop, seller) {
     )
       throw fail(403, 'A delivered purchase is required');
     found(await Product.exists({ ...scope(req), _id: productId }));
+    for (const image of input.images) await verifyInlinePhoto(image);
     res
       .status(201)
       .json(await Review.create({ ...own(req), orderId, productId, ...input, moderationStatus: 'pending' }));
   });
-  shop.put('/reviews/:id', protect, async (req, res) =>
+  shop.put('/reviews/:id', protect, async (req, res) => {
+    const patch = read(fields, req.body);
+    for (const image of patch.images) await verifyInlinePhoto(image);
     res.json(
       found(
         await Review.findOneAndUpdate(
           { ...own(req), _id: req.params.id },
-          { $set: { ...read(fields, req.body), moderationStatus: 'pending', sellerReply: '' } },
+          { $set: { ...patch, moderationStatus: 'pending', sellerReply: '' } },
           { returnDocument: 'after' },
         ),
       ),
-    ),
-  );
+    );
+  });
   shop.delete('/reviews/:id', protect, async (req, res) => {
     found(await Review.findOneAndDelete({ ...own(req), _id: req.params.id }));
     res.json({ ok: true });

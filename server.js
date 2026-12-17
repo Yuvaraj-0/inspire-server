@@ -1,5 +1,6 @@
 // Load environment variables FIRST (must be before any import that reads process.env)
 import 'dotenv/config';
+import {mountLocalImages} from './config/localImages.js';
 import {validateHost} from './config/release.js';
 import {transactions} from './services/inventory.js';
 import {background} from './services/jobs.js';
@@ -75,6 +76,7 @@ app.use(cors((req, done) => {
     done(null, { origin, credentials: false, allowedHeaders: ['Content-Type'], methods: ['GET', 'POST'] });
   }).catch(() => done(fail(403, 'Store domain unavailable')));
 }));
+mountLocalImages(app);
 import {merchantHook} from './premium/payments.js';
 app.post('/api/merchant/:storeId/webhook',express.raw({type:'application/json'}),merchantHook);
 app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), billingWebhook);
@@ -171,7 +173,12 @@ app.use((req, res) => res.status(404).json({ error: 'Route not found' }));
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (err.name === 'CastError' && err.path === '_id') return res.status(404).json({ error: 'Record not found' });
-  if (['ValidationError', 'CastError', 'MulterError'].includes(err.name)) {
+  if (err.name === 'MulterError') {
+    if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Each photo must be 5 MB or smaller.' });
+    const message = err.code === 'LIMIT_FILE_COUNT' ? 'Choose up to 20 photos per save.' : 'Invalid upload fields.';
+    return res.status(400).json({error:message});
+  }
+  if (['ValidationError', 'CastError'].includes(err.name)) {
     return res.status(400).json({ error: 'Invalid request fields' });
   }
   const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 600 ? err.status : 500;

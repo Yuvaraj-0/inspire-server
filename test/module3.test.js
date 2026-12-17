@@ -39,10 +39,11 @@ async function call(method, path, who, data, status = 200) {
   if (status >= 400) assert.equal(typeof result.error, 'string');
   return result;
 }
+const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWPQDmnUDmlkgFAAGrYEASSJDc8AAAAASUVORK5CYII=', 'base64');
 function multipart(values, upload = true) {
   const form = new FormData();
   for (const [key, value] of Object.entries(values)) form.append(key, String(value));
-  if (upload) form.append('images', new Blob(['fixture'], { type: 'image/png' }), 'fixture.png');
+  if (upload) form.append('images', new Blob([photo], { type: 'image/png' }), 'fixture.png');
   return form;
 }
 
@@ -128,7 +129,7 @@ test('missing photo configuration permits photo-free saves and preserves stored 
       const rejected = await call('POST', path, b, multipart({ ...fields, variants }), 503);
       assert.match(rejected.error, /Photo uploads are unavailable/);
       const edit = multipart({ name: 'Unsaved edit', existingImages: '[]', variants }, false);
-      edit.append('variantImages_0', new Blob(['fixture'], { type: 'image/png' }), 'variant.png');
+      edit.append('variantImages_0', new Blob([photo], { type: 'image/png' }), 'variant.png');
       await call('PUT', path + '/' + pb.id, b, edit, 503);
       assert.equal(await Product.countDocuments(), originalCount);
       assert.deepEqual(await Product.findById(pb.id).select('+managedImages').lean(), original);
@@ -136,6 +137,34 @@ test('missing photo configuration permits photo-free saves and preserves stored 
     } finally {
       cloudinary.config({ [key]: previous });
     }
+  }
+});
+
+test('provider errors redact details and roll back partial main and variant uploads on create and edit', async () => {
+  const path = seller + '/products';
+  const stored = await Product.findById(pb.id).select('+managedImages').lean();
+  const count = await Product.countDocuments();
+  const originalAssets = new Set(assets);
+  const stream = cloudinary.uploader.upload_stream;
+  const variants = JSON.stringify([{color:'Blue',colorHex:'#0000ff',sizes:[{size:'M',stock:1,price:30}]}]);
+  try {
+    for (const method of ['POST','PUT']) {
+      let attempts = 0;
+      cloudinary.uploader.upload_stream = (options, callback) => {
+        if (++attempts === 1) return stream(options,callback);
+        return new Writable({write(chunk, encoding, done) { done(new Error('private provider details')); }});
+      };
+      const form = multipart({ ...fields, variants });
+      form.append('variantImages_0', new Blob([photo],{type:'image/png'}),'variant.png');
+      const result = await call(method, method === 'POST' ? path : path + '/' + pb.id, b, form, 502);
+      assert.equal(attempts, 2);
+      assert.doesNotMatch(result.error,/private provider details/);
+      assert.deepEqual(assets, originalAssets);
+      assert.deepEqual(await Product.findById(pb.id).select('+managedImages').lean(), stored);
+      assert.equal(await Product.countDocuments(),count);
+    }
+  } finally {
+    cloudinary.uploader.upload_stream = stream;
   }
 });
 

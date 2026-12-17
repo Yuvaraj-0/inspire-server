@@ -3,7 +3,7 @@ import { z } from 'zod';
 import StoreContent, { WebsiteAsset } from '../models/StoreContent.js';
 import { fail, planFor } from '../middleware/tenant.js';
 import upload, { supportedImage } from '../middleware/upload.js';
-import { uploadWebsiteImage } from '../config/cloudinary.js';
+import { uploadWebsiteImage, deleteImage } from '../config/cloudinary.js';
 import { prepareDraft, sellerWebsite } from '../services/website.js';
 
 // Mounted after protect and getMyStore.
@@ -74,13 +74,18 @@ router.post('/upload', upload.single('image'), async (req, res) => {
   const storeId = req.store._id;
   let asset;
   try {
-    asset = await uploadWebsiteImage(req.file.buffer, storeId, fields.data.folder);
+    asset = await uploadWebsiteImage(req.file, storeId, fields.data.folder);
   } catch (err) {
     if (err.publicMessage) throw err;
     throw fail(502, 'Image upload failed. Please try again.');
   }
   // Uploading never rewrites a draft or removes assets still in use.
-  await WebsiteAsset.create({ storeId, url: asset.url, publicId: asset.publicId });
+  try {
+    await WebsiteAsset.create({ storeId, url: asset.url, publicId: asset.publicId });
+  } catch (error) {
+    await deleteImage(asset.publicId).catch(() => console.warn('Failed to remove an unused website image'));
+    throw error;
+  }
   res.status(201).json({ url: asset.url });
 });
 

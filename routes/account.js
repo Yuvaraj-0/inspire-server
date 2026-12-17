@@ -79,7 +79,7 @@ async function changeAvatar(req, res) {
   if (req.method === 'POST') {
     if (!supportedImage(req.file)) throw fail(400, 'Use a JPEG, PNG or WebP up to 5 MB');
     try {
-      asset = await uploadWebsiteImage(req.file.buffer, req.store.id, folder);
+      asset = await uploadWebsiteImage(req.file, req.store.id, folder);
     } catch (err) {
       if (err.publicMessage) throw err;
       throw fail(502, 'Photo upload failed. Try again or save without a new photo.');

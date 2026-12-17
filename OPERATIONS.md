@@ -43,6 +43,16 @@ Tracked color and size stock changes at COD acceptance or verified online confir
 
 For a possible late or duplicate capture, stop further fulfillment attempts. Match merchant, payment reference, original order and amount in the provider portal. Check existing orders and inventory before authorizing a refund or fulfillment. Use the subscription retry only for failed subscription synchronization. Never repeat a charge to fix an uncertain result. Preserve payment and refund IDs in the provider record.
 
+## Image uploads
+
+The API accepts static JPEG, PNG and WebP photos up to 5 MB each. It verifies the actual image, applies orientation and resizes the longest side to at most 3,200 pixels. A product save accepts up to 20 new files across the product and its variants.
+
+For local previews, `npm run preview:local` keeps its own database and signing keys. It loads only the Cloudinary settings `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_SECRET` for uploads from the private server environment file if none were supplied by the process. Restart after changing them. Test uploads in this mode create real Cloudinary assets.
+
+For development without Cloudinary, start the local preview with `IMAGE_STORAGE=local npm run preview:local`. Use a separate development database and keep the same API port. Images live in the ignored `.local-uploads/` directory and are served only on loopback while this mode is enabled. Changing storage modes does not migrate saved images. Staging and production reject local storage.
+
+A 400 response indicates an invalid photo or upload field, 413 indicates an oversized file, 503 indicates unavailable storage, and 502 indicates a failed provider upload. Keep the draft open and retry after fixing the cause. The API never drops a selected photo or switches providers to complete a failed save.
+
 ## Hosting and provider gates
 
 Use separate staging and production projects, host secrets, databases and provider accounts. The existing SPA configuration fits a static Vercel project with root `client`, build `npm ci && npm run build`, output `dist`. Set only `VITE_BASE_URL` to the exact intended HTTPS API origin before building. Keep the matching API in a persistent Node 24 service with one worker and a managed MongoDB replica set. A private container build is available from the server Dockerfile. Expose only TLS via the trusted edge. Container ingress must be private. Use a loopback proxy or explicitly configure and test the actual trusted proxy ranges before launch. Overwrite forwarded headers at ingress. Preserve raw webhook bodies, support image uploads and disable buffering for SSE. Never log authorization, bodies, query strings, cookies, redirects or provider signatures.

@@ -96,6 +96,7 @@ npm --prefix client run lint
 export RELEASE_DIST=$(mktemp -d)
 VITE_BASE_URL=http://127.0.0.1:31287 npm --prefix client run build -- --outDir "$RELEASE_DIST"
 npm --prefix client run test:release
+UPLOADS_ONLY=1 npm --prefix client run test:release
 node server/scripts/rehearsal.mjs
 ```
 

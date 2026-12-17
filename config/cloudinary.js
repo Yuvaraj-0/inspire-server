@@ -1,5 +1,7 @@
 import { v2 as cloudinary } from 'cloudinary';
 import { fail } from '../middleware/tenant.js';
+import { preparePhoto } from '../services/image.js';
+import { localImagesEnabled, saveLocalImage, localAsset, removeLocalImage } from './localImages.js';
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -7,42 +9,50 @@ cloudinary.config({
   api_secret: process.env.CLOUDINARY_SECRET,
 });
 
-/**
- * Upload an image buffer to Cloudinary
- * @param {Buffer} buffer - file buffer from multer
- * @returns {Promise<{url: string, publicId: string}>}
- */
-export function uploadImage(buffer, storeId) {
-  return uploadToFolder(buffer, `nextlevell-products/${storeId}`);
+export function uploadImage(file, storeId) {
+  return uploadToFolder(file, `nextlevell-products/${storeId}`);
 }
 
-export function uploadWebsiteImage(buffer, storeId, folder) {
-  return uploadToFolder(buffer, `stores/${storeId}/${folder}`);
+export function uploadWebsiteImage(file, storeId, folder) {
+  return uploadToFolder(file, `stores/${storeId}/${folder}`);
 }
 
-function uploadToFolder(buffer, folder) {
+async function uploadToFolder(file, folder) {
+  const {bytes, format} = await preparePhoto(file);
+  if (localImagesEnabled()) {
+    try {
+      return await saveLocalImage(bytes, folder, format);
+    } catch {
+      throw fail(503, 'Local photo storage is unavailable. Check the upload directory and retry.');
+    }
+  }
   const { cloud_name, api_key, api_secret } = cloudinary.config();
   if (![cloud_name, api_key, api_secret].every(value => typeof value === 'string' && value.trim())) {
     throw fail(503, 'Photo uploads are unavailable. Remove the newly selected photos to save, or try again later.');
   }
-  return new Promise((resolve, reject) => {
-    const stream = cloudinary.uploader.upload_stream(
-      { folder, resource_type: 'image' },
-      (error, result) => {
-        if (error) return reject(error);
-        resolve({ url: result.secure_url, publicId: result.public_id });
-      }
-    );
-    stream.end(buffer);
-  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const stream = cloudinary.uploader.upload_stream(
+        { folder, resource_type: 'image', timeout: 60000 },
+        (error, result) => {
+          if (error || !result?.secure_url?.startsWith('https://') || !result.public_id?.startsWith(folder + '/')) {
+            return reject(new Error('Upload did not complete'));
+          }
+          resolve({ url: result.secure_url, publicId: result.public_id });
+        }
+      );
+      stream.once?.('error', reject);
+      stream.end(bytes);
+    });
+  } catch {
+    throw fail(502, 'Image upload failed. Your changes were not saved. Please retry.');
+  }
 }
 
-/**
- * Delete an image from Cloudinary by its public_id
- * @param {string} publicId
- */
 export async function deleteImage(publicId) {
   if (!publicId) return;
+  if (localAsset(publicId)) return removeLocalImage(publicId);
+  if (localImagesEnabled()) throw new Error('Cloud images cannot be deleted in local mode');
   await cloudinary.uploader.destroy(publicId);
 }
 

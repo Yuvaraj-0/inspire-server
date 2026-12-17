@@ -162,7 +162,7 @@ test('two simultaneous saves cannot create duplicate content or overwrite newer 
 
 test('Cloudinary uploads are authenticated, store-bound and independent of draft saves', async () => {
   const a = await seller('photo'), b = await seller('poster');
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO3sAAAAASUVORK5CYII=', 'base64');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWPQDmnUDmlkgFAAGrYEASSJDc8AAAAASUVORK5CYII=', 'base64');
   function upload(owner, fields = {}, bytes = png) {
     const form = new FormData();
     for (const [key, value] of Object.entries({ folder: 'banners', ...fields })) form.append(key, value);
@@ -173,7 +173,7 @@ test('Cloudinary uploads are authenticated, store-bound and independent of draft
   assert.equal((await upload(a, { storeId: b.store.id })).status, 400);
   assert.equal((await upload(a, { folder: '../other' })).status, 400);
   assert.equal((await upload(a, {}, 'not a png')).status, 400);
-  assert.equal((await upload(a, {}, Buffer.alloc(5 * 1024 * 1024 + 1))).status, 400);
+  assert.equal((await upload(a, {}, Buffer.alloc(5 * 1024 * 1024 + 1))).status, 413);
   assert.equal(uploads.length, 0);
   const result = await upload(a);
   assert.equal(result.status, 201);
@@ -295,4 +295,34 @@ test('template catalog, ownership, locked writes and reversible three-tier publi
     process.env.NODE_ENV = 'test';
     delete process.env.DEV_PLAN_SWITCHING;
   }
+});
+
+test('storefront slides, policy visibility and publication stay scoped to the current store', async () => {
+  const owner = await seller('atelier-studio');
+  const other = await seller('neighbour-studio');
+  const read = async () => (await request(null, '/api/public/atelier-studio/website')).data;
+  for (const slideSeconds of [0, 3, 4.2, 13, '5']) {
+    assert.equal((await save(owner, 0, { homepage: { slideSeconds } })).status, 400);
+  }
+  const foreign = { promotionalBanners: [{ heading: 'Look', buttonLink: '/products/' + other.product.id }] };
+  assert.equal((await save(owner, 0, { homepage: foreign })).status, 404);
+  const draft = {
+    homepage: { slideSeconds: 5, autoplay: false, showPromotionalBanners: false,
+      promotionalBanners: [{ heading: 'Hidden campaign' }] },
+    faq: { enabled: false, items: [{ question: 'Hidden question', answer: 'Hidden answer' }] },
+    policies: { shippingPolicy: { enabled: true, content: 'Dispatch within two days' },
+      returnPolicy: { enabled: false, content: 'Hidden policy' } },
+    seo: { title: 'Atelier' },
+  };
+  assert.equal((await save(owner, 0, draft)).status, 200);
+  assert.equal((await read()).seo.title, '');
+  assert.equal((await request(owner, root + '/publish', 'POST', { revision: 1 })).status, 200);
+  const shop = await read();
+  assert.equal(shop.seo.title, 'Atelier');
+  assert.equal(shop.homepage.autoplay, false);
+  assert.equal(shop.homepage.slideSeconds, 5);
+  assert.equal(shop.faq, null);
+  assert.equal(shop.policies.shippingPolicy.content, draft.policies.shippingPolicy.content);
+  assert.doesNotMatch(JSON.stringify(shop), /Hidden/);
+  assert.equal((await request(owner)).data.draft.homepage.promotionalBanners[0].heading, 'Hidden campaign');
 });

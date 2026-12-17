@@ -20,6 +20,15 @@ export function publicWebsite(published, plan) {
   const { branding, announcement, hero, about, contact } = content;
   return {
     template, branding,
+    homepage: {
+      ...content.homepage,
+      featuredProductIds: content.homepage.showFeaturedProducts ? content.homepage.featuredProductIds : [],
+      featuredCategorySections: content.homepage.showCategories ? content.homepage.featuredCategorySections : [],
+      promotionalBanners: content.homepage.showPromotionalBanners ? content.homepage.promotionalBanners : [],
+    },
+    socialLinks: content.socialLinks, seo: content.seo,
+    faq: content.faq.enabled ? content.faq : null,
+    policies: Object.fromEntries(Object.entries(content.policies).filter(([, page]) => page.enabled && page.content)),
     announcement: announcement.enabled ? announcement : null,
     hero: hero.enabled ? hero : null,
     about: about.enabled ? about : null,

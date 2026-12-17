@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { verifyInlinePhoto } from '../services/image.js';
 import { inlinePhoto, model, found, scope, record, read, text } from './core.js';
 import { fail } from '../middleware/tenant.js';
 import Product from '../models/Product.js';
@@ -53,9 +54,12 @@ export function campaigns(shop, seller) {
     const patch = read(fields, req.body);
     if (patch.destination.startsWith('/products/'))
       found(await Product.exists({ ...scope(req), _id: patch.destination.split('/')[2] }));
-    for (const url of [patch.image, patch.mobile])
-      if (url && !inlinePhoto.safeParse(url).success && !(await WebsiteAsset.exists({ ...scope(req), url })))
+    for (const url of [patch.image, patch.mobile]) {
+      if (!url) continue;
+      if (inlinePhoto.safeParse(url).success) await verifyInlinePhoto(url);
+      else if (!(await WebsiteAsset.exists({ ...scope(req), url })))
         throw fail(400, 'Upload a campaign image for this store');
+    }
     res.json(
       req.params.id
         ? found(await Campaign.findOneAndUpdate(record(req), { $set: patch }, { returnDocument: 'after' }))

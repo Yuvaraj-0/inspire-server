@@ -1,16 +1,18 @@
 import multer from 'multer';
 
-// Store files in memory so we can pipe the buffer straight to Cloudinary
+import { fail } from './tenant.js';
+
+// Validate and normalize in memory before writing to the selected storage provider.
 const storage = multer.memoryStorage();
 
 const upload = multer({
   storage,
   limits: { fileSize: 5 * 1024 * 1024, files: 20, fields: 64, parts: 84, fieldSize: 256 * 1024 }, // 5 MB max
   fileFilter: (req, file, cb) => {
-    if (file.mimetype.startsWith('image/')) {
+    if (['image/png', 'image/jpeg', 'image/webp'].includes(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(Object.assign(new Error('Only image files are allowed'), { status: 400 }), false);
+      cb(fail(400, 'Choose a JPEG, PNG or WebP photo.'), false);
     }
   },
 });

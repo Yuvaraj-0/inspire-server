@@ -1,6 +1,9 @@
 # dependencies (bun install)
 node_modules
 
+# Local development image files
+.local-uploads/
+
 # output
 out
 dist

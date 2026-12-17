@@ -3,6 +3,7 @@ import dns from 'node:dns/promises';
 import { attach, detach, hostingEnabled, inspectDomain } from '../services/domainHosting.js';
 import { z } from 'zod';
 import { fail, developmentPlansEnabled, planFor } from '../middleware/tenant.js';
+import { verifyInlinePhoto } from '../services/image.js';
 import { inlinePhoto, model, scope, preferences, preference, text, read, found } from './core.js';
 import { WebsiteAsset } from '../models/StoreContent.js';
 import Store from '../models/Store.js';
@@ -145,7 +146,8 @@ export function identity(seller) {
       z.object({ hideBranding: z.boolean(), footer: text(250), favicon: text(40000) }).strict(),
       req.body,
     );
-    if (data.favicon && !inlinePhoto.safeParse(data.favicon).success)
+    if (data.favicon && inlinePhoto.safeParse(data.favicon).success) await verifyInlinePhoto(data.favicon);
+    else if (data.favicon)
       found(await WebsiteAsset.exists({ ...scope(req), url: data.favicon }));
     await preference(req, data);
     res.json({ ok: true });

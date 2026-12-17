@@ -201,7 +201,7 @@ async function operations() {
     backupSignal: await backupState(),
     lastJobCheck: main?.lastCheck || 'Awaiting first check',
     jobs: !main?.lastCheck ? 'Starting' : Date.now() - main.lastCheck.getTime() > 180000 ? 'Overdue' : 'Running',
-    uploads: e.CLOUDINARY_CLOUD_NAME && e.CLOUDINARY_API_KEY && e.CLOUDINARY_SECRET ? 'Configured' : 'Disabled',
+    uploads: e.NODE_ENV === 'development' && e.IMAGE_STORAGE === 'local' ? 'Local' : e.CLOUDINARY_CLOUD_NAME && e.CLOUDINARY_API_KEY && e.CLOUDINARY_SECRET ? 'Configured' : 'Disabled',
     google: e.GOOGLE_OAUTH_CLIENT_SECRET ? 'Configured' : 'Disabled',
     email: canMail() ? 'Configured' : 'Disabled',
     ai: aiEnabled() ? 'Configured' : 'Disabled',

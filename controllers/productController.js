@@ -1,4 +1,3 @@
-import {supportedImage} from '../middleware/upload.js';
 import Product from '../models/Product.js';
 import { uploadImage, deleteImage } from '../config/cloudinary.js';
 import { fail, insertProduct } from '../middleware/tenant.js';
@@ -79,8 +78,7 @@ export async function writeProduct(req, res) {
     for (const file of files) {
       const target = file.fieldname === 'images' ? draft : draft.variants[Number(file.fieldname.slice('variantImages_'.length))];
       if (!target) throw fail(400, 'Image variant does not exist');
-      if(['staging','production'].includes(process.env.NODE_ENV)&&!supportedImage(file))throw fail(400,'Choose a valid PNG, JPEG or WebP photo');
-      const asset = await uploadImage(file.buffer, storeId);
+      const asset = await uploadImage(file, storeId);
       uploaded.push(asset);
       target.images.push(asset.url);
     }
