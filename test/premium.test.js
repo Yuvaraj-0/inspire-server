@@ -342,12 +342,20 @@ test('custom storefronts require DNS, hosting, premium access and a matching pub
   });
   await api(path, client, {host}, 'POST', 403);
   const plan = manualPlan => Store.updateOne({ _id: ds.id }, { manualPlan });
+  const shared = config.PUBLIC_STOREFRONT_URL + '/s/canvas';
+  const publicSite = '/api/public/canvas/website';
+  assert.equal((await api('/api/store/me', client)).canConnectDomain, false);
+  await plan('free');
+  await api(path, client, {host}, 'POST', 403);
   await plan('premium');
-  for (const invalid of ['brand.vercel.app','app.platform.in','https://brand.in']) {
+  for (const invalid of ['brand.vercel.app','app.platform.in','https://app.platform.in/', 'https://brand.in/s/test',
+    'https://user@brand.in', 'https://brand.in:8080', 'brand.in?x=1', '//brand.in', 'brand.in#login', 'https://127.0.0.1']) {
     await api(path, client, {host:invalid}, 'POST', 400);
   }
-  const pending = await api(path, client, { host:' Shop.BRAND.in ' });
+  const pending = await api(path, client, { host:' https://Shop.BRAND.in/ ' });
   assert.equal(pending.host, host);
+  assert.equal((await api('/api/store/me', client)).publicUrl, shared);
+  assert.equal((await api(publicSite)).customDomain, undefined);
   await api(path, owner, {host}, 'POST', 409);
   await api(lookup, null, null, 'GET', 404);
   await api(path + '/check', client, {}, 'POST', 409);
@@ -355,6 +363,7 @@ test('custom storefronts require DNS, hosting, premium access and a matching pub
   txt = pending.challenge;
   const pendingDns = await api(path + '/check', client, {});
   assert.equal(pendingDns.dns.cname, 'cname.test.');
+  assert.equal((await api(publicSite)).customDomain, undefined);
   await api(lookup, null, null, 'GET', 404);
   ready = true;
   assert.equal((await api(path + '/check', client, {})).status, 'Connected');
@@ -363,7 +372,11 @@ test('custom storefronts require DNS, hosting, premium access and a matching pub
   const mapping = await api(lookup);
   assert.equal(mapping.slug, 'canvas');
   assert.equal(mapping.platform, customer);
-  assert.equal((await api('/api/store/me', client)).publicUrl, customer + '/s/canvas');
+  const settings = await api('/api/store/me', client);
+  assert.equal(settings.publicUrl, 'https://' + host);
+  assert.equal(settings.canConnectDomain, true);
+  assert.equal((await api(publicSite)).customDomain, host);
+  assert.equal((await api(root + '/website')).customDomain, undefined);
   const trusted = { origin: customer };
   await api('/api/public/canvas/website', null, null, 'GET', 200, trusted);
   await api('/auth/me', client, null, 'GET', 200, trusted);
@@ -387,6 +400,8 @@ test('custom storefronts require DNS, hosting, premium access and a matching pub
   await api(shop, null, null, 'GET', 403, {origin:'http://' + host});
   txt = '';
   await api(lookup, null, null, 'GET', 404);
+  assert.equal((await api(publicSite)).customDomain, undefined);
+  assert.equal((await api('/api/store/me', client)).publicUrl, shared);
   assert.equal((await api(path, client)).mapping.status, 'Check TXT record');
   txt = pending.challenge;
   await Store.updateOne({ _id: ds.id }, { isActive:false });
@@ -396,6 +411,23 @@ test('custom storefronts require DNS, hosting, premium access and a matching pub
   await plan('free');
   await api(lookup, null, null, 'GET', 404);
   assert.equal((await api('/api/store/me', client)).customDomain, undefined);
+  assert.equal((await api('/api/public/canvas-two/website')).customDomain, undefined);
+  await api(path + '/check', client, {}, 'POST', 403);
+  await Store.updateOne({ _id: ds.id }, { $unset: { manualPlan: 1 } });
+  // Exercise the provider-backed plan separately from development overrides.
+  process.env.DEV_PLAN_SWITCHING = 'false';
+  t.after(async () => {
+    process.env.DEV_PLAN_SWITCHING = saved.DEV_PLAN_SWITCHING;
+    await Subscription.deleteOne({userId:client.id,razorpaySubId:'sub_domain_test'});
+  });
+  const sub = await Subscription.create({userId: client.id, plan:'premium', requestedTier:'premium',
+    status:'active', razorpaySubId:'sub_domain_test', verifiedPremium:true, currentPeriodEnd:new Date(Date.now()+60000)});
+  assert.equal((await api('/api/public/canvas-two/website')).customDomain, host);
+  await Subscription.updateOne({_id:sub.id},{currentPeriodEnd:new Date(Date.now()-1000)});
+  await api(lookup, null, null, 'GET', 404);
+  assert.equal((await api('/api/public/canvas-two/website')).customDomain, undefined);
+  assert.equal((await api('/api/store/me', client)).publicUrl, customer + '/s/canvas-two');
+  await api(path, client, null, 'GET', 403);
   await api('/api/store/domain', client, null, 'DELETE');
   assert.equal(removed, 1);
   await plan('premium');

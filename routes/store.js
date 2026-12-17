@@ -2,7 +2,7 @@ import { Router } from 'express';
 import Store, { RESERVED_STORE_SLUGS, STORE_SLUG_PATTERN } from '../models/Store.js';
 import { connectedHost, disconnect, domainInfo } from '../premium/identity.js';
 import { protect } from '../middleware/auth.js';
-import { fail, getMyStore } from '../middleware/tenant.js';
+import { fail, getMyStore, planFor } from '../middleware/tenant.js';
 
 const router = Router();
 const editable = new Set(['name', 'slug', 'whatsapp', 'logo']);
@@ -50,9 +50,15 @@ router.post('/', async (req, res) => {
 
 async function settings(store, created = false) {
   const result = store.toJSON();
-  const host = !created && await connectedHost(store);
-  if (host) result.customDomain = host;
-  if (process.env.PUBLIC_STOREFRONT_URL) result.publicUrl = process.env.PUBLIC_STOREFRONT_URL + '/s/' + store.slug;
+  const plan = await planFor(store.ownerId);
+  result.canConnectDomain = !!plan.features.premiumTools;
+  const host = !created && await connectedHost(store, plan);
+  if (host) {
+    result.customDomain = host;
+    result.publicUrl = 'https://' + host;
+  } else if (process.env.PUBLIC_STOREFRONT_URL) {
+    result.publicUrl = process.env.PUBLIC_STOREFRONT_URL + '/s/' + store.slug;
+  }
   return result;
 }
 

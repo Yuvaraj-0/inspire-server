@@ -1,7 +1,7 @@
 import {serial,persistOrder} from '../services/inventory.js';
 import {notices} from '../platform/router.js';
 import { Router } from 'express';
-import {branding} from '../premium/identity.js';
+import {branding, connectedHost} from '../premium/identity.js';
 import {method,confirmations} from '../premium/payments.js';
 import {shop} from '../premium/index.js';
 import {ratings} from '../premium/reviews.js';
@@ -25,7 +25,7 @@ const productFields = 'name category description basePrice images variants.color
 router.param('slug', async (req, res, next, slug) => {
   if (!STORE_SLUG_PATTERN.test(slug) || RESERVED_STORE_SLUGS.has(slug)) throw fail(404, 'Store not found');
   const service=/^\/[a-z0-9-]+\/(?:confirm-payment\/|account\/orders(?:\/|$)|recovery$)/.test(req.path);
-  req.store = await Store.findOne({ slug, ...(service?{}:{isActive:true}) }).select('name slug logo ownerId whatsapp');
+  req.store = await Store.findOne({ slug, ...(service?{}:{isActive:true}) }).select('name slug logo ownerId whatsapp isActive');
   if (!req.store || (req.mappedStore && !req.store._id.equals(req.mappedStore))) throw fail(404, 'Store not found');
   next();
 });
@@ -43,12 +43,16 @@ router.get('/:slug', async (req, res) => {
 });
 
 router.get('/:slug/website', async (req, res) => {
-  const [record, { tier: plan, features }] = await Promise.all([
+  const [record, entitlement] = await Promise.all([
     StoreContent.findOne({ storeId: req.store._id }).select('published -_id').lean(),
     planFor(req.store.ownerId),
   ]);
+  const { tier: plan, features } = entitlement;
+  // A mapped origin already passed the store, plan and DNS checks in storefrontOrigin.
+  const customDomain = !req.mappedStore && await connectedHost(req.store, entitlement);
   res.set('Cache-Control', 'no-store').json({
     ...publicWebsite(record?.published, plan),
+    ...(customDomain && { customDomain }),
     ...(features.premiumTools && {identity:await branding(req.store.id),ratings:await ratings(req.store._id)}),
     features: { ...(features.premiumTools && {premiumTools:true,online:await method(req.store.id)}), whatsappOrdering: features.whatsappOrdering && !!whatsappNumber(req.store.whatsapp) },
   });

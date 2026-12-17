@@ -21,6 +21,10 @@ const Domain = model(
 const hostname = text(253)
   .toLowerCase()
   .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/);
+// Accept addresses pasted from the browser, but never store a path, credentials or port.
+const submittedHost = text(262).transform(value =>
+  value.replace(/^https?:\/\//i, '').replace(/\/$/, '')
+).pipe(hostname);
 function allowed(host) {
   const platform = new URL(process.env.CLIENT_BASE_URL || 'http://localhost:8080').hostname;
   return ![
@@ -98,10 +102,11 @@ export async function storefrontOrigin(req, origin) {
   return true;
 }
 
-export async function connectedHost(store) {
+export async function connectedHost(store, plan) {
+  if (!store.isActive || (plan && !plan.features.premiumTools)) return null;
   const row = await Domain.findOne({ storeId: store._id, simulation: { $ne: true }, verified: { $ne: null } });
-  if (!row || !configured(row) || !allowed(row.host) || !store.isActive ||
-      !(await planFor(store.ownerId)).features.premiumTools || !await check(row, store)) return null;
+  if (!row || !configured(row) || !allowed(row.host) ||
+      (!plan && !(await planFor(store.ownerId)).features.premiumTools) || !await check(row, store)) return null;
   return row.host;
 }
 
@@ -159,7 +164,7 @@ export function identity(seller) {
     });
   });
   seller.post('/domain', async (req, res) => {
-    const { host } = read(z.object({ host: hostname }).strict(), req.body);
+    const { host } = read(z.object({ host: submittedHost }).strict(), req.body);
     if (await Domain.exists({ $or: [scope(req), { host }] })) throw fail(409, 'This store or hostname already has a domain request.');
     if (!req.store.isActive) throw fail(409, 'Activate your store to connect a domain');
     const simulation = host.endsWith('.test');
