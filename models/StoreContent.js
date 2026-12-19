@@ -20,6 +20,21 @@ export const templates = [
     headingFont: 'Playfair Display', bodyFont: 'DM Sans',
   },
   {
+    id: 'relay', name: 'Relay', layout: 'circuit', primaryColor: '#4E27CA',
+    secondaryColor: '#CEFB68', backgroundColor: '#F6F7F8', textColor: '#141619',
+    headingFont: 'Space Grotesk', bodyFont: 'DM Sans',
+  },
+  {
+    id: 'haven', name: 'Haven', layout: 'homestead', primaryColor: '#503C2F',
+    secondaryColor: '#E4DCCA', backgroundColor: '#F9F7F1', textColor: '#35332F',
+    headingFont: 'Playfair Display', bodyFont: 'DM Sans',
+  },
+  {
+    id: 'filigree', name: 'Filigree', layout: 'cameo', primaryColor: '#6D472D',
+    secondaryColor: '#EEE3D8', backgroundColor: '#FFFCF8', textColor: '#29221C',
+    headingFont: 'Playfair Display', bodyFont: 'DM Sans',
+  },
+  {
     id: 'aurelia', name: 'Aurelia', layout: 'boutique', primaryColor: '#976B2D',
     secondaryColor: '#ECDDC4', backgroundColor: '#FFFCF4', textColor: '#241F18',
     headingFont: 'Playfair Display', bodyFont: 'DM Sans',
@@ -53,6 +68,26 @@ export const templates = [
     id: 'lumiere', name: 'Lumière', layout: 'cinematic', primaryColor: '#E2C8A0',
     secondaryColor: '#282522', backgroundColor: '#0C0C0B', textColor: '#FBF8F4',
     headingFont: 'Playfair Display', bodyFont: 'DM Sans',
+  },
+  {
+    id: 'confetti', name: 'Confetti', layout: 'poster', primaryColor: '#842340',
+    secondaryColor: '#FFD275', backgroundColor: '#FFFEFB', textColor: '#431A29',
+    headingFont: 'Space Grotesk', bodyFont: 'DM Sans',
+  },
+  {
+    id: 'pawprint', name: 'Pawprint', layout: 'playground', primaryColor: '#712140',
+    secondaryColor: '#FFF4A1', backgroundColor: '#FFFBF1', textColor: '#421529',
+    headingFont: 'DM Sans', bodyFont: 'DM Sans',
+  },
+  {
+    id: 'vista', name: 'Vista', layout: 'optic', primaryColor: '#202226',
+    secondaryColor: '#DAE1EA', backgroundColor: '#FCFCFC', textColor: '#131519',
+    headingFont: 'Space Grotesk', bodyFont: 'DM Sans',
+  },
+  {
+    id: 'halftone', name: 'Halftone', layout: 'comic', primaryColor: '#BE3220',
+    secondaryColor: '#FFD454', backgroundColor: '#FFF7E8', textColor: '#201915',
+    headingFont: 'Space Grotesk', bodyFont: 'DM Sans',
   },
 ];
 export const defaultTemplate = templates[0].id;
@@ -92,6 +127,16 @@ const internalLink = text(2048).refine(value => {
   return linkedCategory(value) !== null;
 }).default('');
 const policy = group({ enabled: z.boolean().default(false), heading: optionalText(150), content: optionalText(12000) });
+const alt = optionalText(180);
+const labels = group(Object.fromEntries(
+  ['home','products','about','contact','featured','categories','arrivals','footer','contactHeading','viewAll','storyLink']
+    .map(key => [key, optionalText(key === 'footer' ? 160 : 50)]),
+));
+// A closed map supplies missing keys on old documents and permits partial edits.
+const accents = group(Object.fromEntries(templates.map(({ id }) => [id, group({
+  caption: optionalText(60),
+  benefits: z.array(text(100)).max(3).default([]),
+})])));
 const button = { buttonText: optionalText(60), buttonLink: internalLink };
 const enabled = z.boolean().default(true);
 const disabled = z.boolean().default(false);
@@ -99,6 +144,7 @@ const disabled = z.boolean().default(false);
 // A single strict schema for both snapshots prevents Mongoose's implicit casts
 // from turning malformed input into valid strings or booleans.
 export const websiteSchema = z.object({
+  labels, accents,
   template: z.enum(templates.map(t => t.id)).default(defaultTemplate),
   // Server-maintained preference while a saved Premium design is unavailable.
   fallbackTemplate: z.enum(templates.map(t => t.id)).optional(),
@@ -108,26 +154,27 @@ export const websiteSchema = z.object({
   }),
   announcement: group({ enabled: disabled, text: optionalText(200), link: internalLink, backgroundColor: color, textColor: color }),
   hero: group({
-    enabled, desktopImage: image, mobileImage: image, heading: optionalText(150),
+    enabled, alt, desktopImage: image, mobileImage: image, heading: optionalText(150),
     subheading: optionalText(500), ...button, textAlignment: z.enum(['left', 'center', 'right']).default('left'),
   }),
   homepage: group({
     autoplay: enabled, slideSeconds: z.number().int().min(4).max(12).default(6),
     customOrder: disabled,
+    spotlightId: productId.or(z.literal('')).default(''),
     featuredProductIds: z.array(productId).max(100).refine(unique).default([]),
     featuredCategorySections: z.array(z.object({
-      category, displayName: optionalText(100), image,
+      category, alt, displayName: optionalText(100), image,
     }).strict()).max(100).refine(items => unique(items.map(i => i.category))).default([]),
     showNewArrivals: enabled, showFeaturedProducts: enabled, showCategories: enabled,
     showAboutSection: enabled, showContactSection: enabled, showPromotionalBanners: enabled,
     sectionOrder: z.array(z.enum(sections)).length(sections.length).refine(unique).default(sections),
     promotionalBanners: z.array(z.object({
-      image, heading: optionalText(150), description: optionalText(500), ...button,
+      image, alt, heading: optionalText(150), description: optionalText(500), ...button,
     }).strict()).max(12).default([]),
   }),
   about: group({
     enabled: disabled, heading: optionalText(150), description: optionalText(2000),
-    image, mission: optionalText(1000), brandStory: optionalText(6000),
+    image, alt, mission: optionalText(1000), brandStory: optionalText(6000),
   }),
   contact: group({
     enabled: disabled, email: z.string().trim().max(254).email().or(z.literal('')).default(''),

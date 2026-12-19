@@ -122,7 +122,7 @@ test('one Free and three Basic choices follow subscription expiry and developmen
   assert.equal((await save(a, 0, { template: 'prism' })).status, 402);
   const sub = await Subscription.create({ userId: a.user.id, plan: 'basic', status: 'active',
     currentPeriodEnd: new Date(Date.now() + 86400000) });
-  assert.deepEqual(await choices(), ['orbit', 'eclipse', 'prism']);
+  assert.deepEqual(await choices(), ['orbit', 'eclipse', 'prism', 'relay', 'haven', 'filigree']);
   assert.equal((await save(a, 0, { template: 'eclipse' })).data.draft.template, 'eclipse');
   assert.equal((await save(a, 1, { template: 'prism' })).data.draft.template, 'prism');
   await Subscription.updateOne({ _id: sub.id }, { currentPeriodEnd: new Date(0) });
@@ -233,7 +233,7 @@ test('publishing is atomic, private until published and plan-aware on every publ
 });
 
 test('template catalog, ownership, locked writes and reversible three-tier publishing', async () => {
-  const ids = ['orbit', 'eclipse', 'prism', 'aurelia', 'nexus', 'bloom', 'terra', 'velocity', 'maison', 'lumiere'];
+  const ids = ['orbit', 'eclipse', 'prism', 'relay', 'haven', 'filigree', 'aurelia', 'nexus', 'bloom', 'terra', 'velocity', 'maison', 'lumiere', 'confetti', 'pawprint', 'vista', 'halftone'];
   const owner = await seller('patterns'), other = await seller('different');
   const editor = async () => (await request(owner)).data;
   const live = async () => (await request(null, '/api/public/patterns/website')).data;
@@ -250,7 +250,7 @@ test('template catalog, ownership, locked writes and reversible three-tier publi
   try {
     process.env.NODE_ENV = 'development';
     process.env.DEV_PLAN_SWITCHING = 'true';
-    for (const [plan, count] of [['free', 1], ['basic', 3]]) {
+    for (const [plan, count] of [['free', 1], ['basic', 6]]) {
       await switchTo(plan, count);
       for (const template of ids.slice(count)) {
         assert.equal((await save(owner, 0, { template })).status, 402);
@@ -259,7 +259,7 @@ test('template catalog, ownership, locked writes and reversible three-tier publi
       assert.equal((await publish(0, { fallbackTemplate: 'lumiere' })).status, 400);
       assert.equal((await editor()).revision, 0);
     }
-    await switchTo('premium', 10);
+    await switchTo('premium', 17);
     const image = 'https://images.example.test/patterns.jpg';
     await WebsiteAsset.create({ storeId: owner.store.id, url: image, publicId: 'patterns' });
     assert.equal((await save(owner, 0, { template: 'bloom', hero: { desktopImage: image },
@@ -273,7 +273,8 @@ test('template catalog, ownership, locked writes and reversible three-tier publi
     }
     assert.equal((await request(other)).data.revision, 0);
     assert.equal((await save(other, 0, { hero: { desktopImage: image } })).status, 404);
-    const fallback = await switchTo('basic', 3);
+    assert.equal((await publish(revision++, { template: 'lumiere' })).status, 200);
+    const fallback = await switchTo('basic', 6);
     assert.equal(fallback.retainedTemplate, 'Lumière');
     assert.equal(fallback.draft.template, 'orbit');
     assert.equal((await publish(revision, { template: 'lumiere' })).status, 402);
@@ -282,9 +283,9 @@ test('template catalog, ownership, locked writes and reversible three-tier publi
     assert.equal((await switchTo('free', 1)).draft.template, 'orbit');
     assert.equal((await publish(revision++, { hero: { heading: 'Updated on Free' } })).status, 200);
     assert.equal((await live()).template.id, 'orbit');
-    assert.equal((await switchTo('basic', 3)).draft.template, 'prism');
+    assert.equal((await switchTo('basic', 6)).draft.template, 'prism');
     assert.equal((await live()).template.id, 'prism');
-    assert.equal((await switchTo('premium', 10)).draft.template, 'lumiere');
+    assert.equal((await switchTo('premium', 17)).draft.template, 'lumiere');
     const restored = await live();
     assert.equal(restored.template.id, 'lumiere');
     assert.equal(restored.hero.heading, 'Updated on Free');
@@ -325,4 +326,55 @@ test('storefront slides, policy visibility and publication stay scoped to the cu
   assert.equal(shop.policies.shippingPolicy.content, draft.policies.shippingPolicy.content);
   assert.doesNotMatch(JSON.stringify(shop), /Hidden/);
   assert.equal((await request(owner)).data.draft.homepage.promotionalBanners[0].heading, 'Hidden campaign');
+});
+
+test('editable accents, tenant-scoped spotlights and disabled fields stay private', async () => {
+  const shop = await seller('lookbook'), foreign = await seller('outside');
+  const publish = (revision, draft) => request(shop, root + '/publish', 'POST', { revision, draft });
+  const read = async () => (await request(null, '/api/public/lookbook/website')).data;
+  const homepage = { spotlightId: shop.product.id };
+  assert.equal((await save(shop, 0, { accents: { unknown: { caption: 'Bad' } } })).status, 400);
+  assert.equal((await save(shop, 0, { labels: { products: '<script>' } })).status, 400);
+  assert.equal((await save(shop, 0, { homepage: { spotlightId: foreign.product.id } })).status, 404);
+  assert.equal((await save(shop, 0, { homepage: { promotionalBanners: [
+    { buttonLink: '/products/' + foreign.product.id },
+  ] } })).status, 404);
+  const accents = { orbit: { caption: 'Summer' }, vista: { benefits: ['Future campaign'] } };
+  assert.equal((await save(shop, 0, { labels: { products: 'Shop' }, accents, homepage })).status, 200);
+  assert.doesNotMatch(JSON.stringify(await read()), /Summer|Future campaign/);
+  assert.equal((await publish(1)).status, 200);
+  const live = await read();
+  assert.equal(live.labels.products, 'Shop');
+  assert.deepEqual(Object.keys(live.accents), ['orbit']);
+  assert.equal(live.accents.orbit.caption, 'Summer');
+  assert.equal(live.homepage.spotlightId, shop.product.id);
+  assert.equal((await publish(2, { template: 'vista' })).status, 402);
+  assert.deepEqual(await read(), live);
+  assert.equal((await publish(2, { hero: { enabled: false } })).status, 200);
+  assert.deepEqual((await read()).accents, {});
+  assert.equal((await read()).homepage.spotlightId, '');
+  assert.equal((await request(shop)).data.draft.accents.vista.benefits[0], 'Future campaign');
+});
+
+test('a legacy snapshot upgrades on write and revision-only publishing respects expiry', async () => {
+  const shop = await seller('old-snapshot');
+  const legacy = { template: 'orbit', hero: { heading: 'Original story' } };
+  await StoreContent.collection.insertOne({ storeId: shop.store._id, revision: 4, draft: legacy, published: legacy });
+  const live = async () => (await request(null, '/api/public/old-snapshot/website')).data;
+  const draft = (await request(shop)).data.draft;
+  assert.equal(draft.hero.heading, 'Original story');
+  assert.equal(draft.homepage.spotlightId, '');
+  assert.deepEqual(draft.accents.relay.benefits, []);
+  const sub = await Subscription.create({ userId: shop.user.id, plan: 'basic', status: 'active',
+    currentPeriodEnd: new Date(Date.now() + 86400000) });
+  assert.equal((await save(shop,4,{template:'relay',accents:{relay:{caption:'New collection'}}})).status,200);
+  await Subscription.updateOne({_id:sub.id},{currentPeriodEnd:new Date(0)});
+  assert.equal((await request(shop,root+'/publish','POST',{revision:5})).status,200);
+  const free = await live();
+  assert.equal(free.template.id,'orbit');
+  assert.equal(free.hero.heading,'Original story');
+  assert.equal(free.accents.relay,undefined);
+  await Subscription.updateOne({_id:sub.id},{currentPeriodEnd:new Date(Date.now()+86400000)});
+  assert.equal((await live()).template.id,'relay');
+  assert.equal((await live()).accents.relay.caption,'New collection');
 });

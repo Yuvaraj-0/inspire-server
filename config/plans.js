@@ -5,7 +5,7 @@ const free = {
 };
 const basic = {
   id: 'basic', name: 'Basic', price: 299, productLimit: 100,
-  features: { ...free.features, templateAccess: ['orbit', 'eclipse', 'prism'], whatsappOrdering: true },
+  features: { ...free.features, templateAccess: ['orbit', 'eclipse', 'prism', 'relay', 'haven', 'filigree'], whatsappOrdering: true },
 };
 const premium = {
   ...basic, id: 'premium', name: 'Premium', price: 699, productLimit: 500,

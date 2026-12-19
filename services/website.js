@@ -19,9 +19,12 @@ export function publicWebsite(published, plan) {
   const template = effectiveTemplate(content, choicesFor(plan));
   const { branding, announcement, hero, about, contact } = content;
   return {
-    template, branding,
+    template, branding, labels: content.labels,
+    accents: hero.enabled ? { [template.id]: content.accents[template.id] } : {},
+
     homepage: {
       ...content.homepage,
+      spotlightId: hero.enabled ? content.homepage.spotlightId : '',
       featuredProductIds: content.homepage.showFeaturedProducts ? content.homepage.featuredProductIds : [],
       featuredCategorySections: content.homepage.showCategories ? content.homepage.featuredCategorySections : [],
       promotionalBanners: content.homepage.showPromotionalBanners ? content.homepage.promotionalBanners : [],
@@ -67,6 +70,7 @@ export async function validateReferences(storeId, draft) {
   const { homepage, hero, branding, about, seo, announcement } = draft;
   const { featuredProductIds, featuredCategorySections, promotionalBanners } = homepage;
   const products = new Set(featuredProductIds);
+  if (homepage.spotlightId) products.add(homepage.spotlightId);
   const categories = new Set(featuredCategorySections.map(item => item.category));
   for (const link of [hero.buttonLink, announcement.link, ...promotionalBanners.map(b => b.buttonLink)]) {
     if (link.startsWith('/products/')) products.add(link.split('/')[2]);

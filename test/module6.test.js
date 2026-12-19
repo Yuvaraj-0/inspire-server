@@ -168,7 +168,7 @@ test('local plan switching is store-scoped and independent of subscriptions and 
     const wa='/api/public/preview/whatsapp';
     assert.equal((await call(wa)).data.eligible,true);
     assert.equal((await call(publicSite)).data.features.whatsappOrdering,true);
-    assert.deepEqual((await call(site,owner)).data.templates.map(t=>t.id),['orbit','eclipse','prism','aurelia','nexus','bloom','terra','velocity','maison','lumiere']);
+    assert.deepEqual((await call(site,owner)).data.templates.map(t=>t.id),['orbit','eclipse','prism','relay','haven','filigree','aurelia','nexus','bloom','terra','velocity','maison','lumiere','confetti','pawprint','vista','halftone']);
     const publish=await call(site+'/publish',owner,{revision:0,draft:{template:'prism'}});
     assert.equal(publish.status,200);
     assert.equal((await call(publicSite)).data.template.id,'prism');

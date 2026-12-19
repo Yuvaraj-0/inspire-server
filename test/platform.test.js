@@ -540,7 +540,7 @@ test('owner catalog edits, sandbox checkout, retained renewals and custom plan l
   assert.deepEqual([current.plan, current.subscriptionPrice, current.limit, current.features.premiumTools],
     ['studio', 799, 1, true]);
   assert.equal(current.plans.at(-1).price, 899);
-  assert.equal((await api('/api/seller/website', who)).templates.length, 10);
+  assert.equal((await api('/api/seller/website', who)).templates.length, 17);
   const product = { name: 'Bag', category: 'Blue', basePrice: 100 };
   await api('/api/seller/products', who, product, 201);
   await api('/api/seller/products', who, product, 402);
