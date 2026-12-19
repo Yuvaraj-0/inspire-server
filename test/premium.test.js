@@ -257,13 +257,30 @@ test('accurate gross and paid totals, scoped customers, local drafts and recover
 });
 // Let a second HTTP request finish between the first order lookup and reservation.
 // Both requests still use the actual MongoDB writes, without timing-dependent sleeps.
-function finishBeforeReservation(t, finish) {
+async function finishBeforeReservation(t, start, finish) {
   const Payment = mongoose.models.StorePayment;
   const reserve = Payment.findOneAndUpdate;
+  const paused = Promise.withResolvers();
+  const resume = Promise.withResolvers();
   t.mock.method(Payment, 'findOneAndUpdate', async function (...args) {
-    await finish();
+    paused.resolve();
+    await resume.promise;
     return reserve.apply(this, args);
   }, { times: 1 });
+
+  // Run the competing request in the test. An assertion inside the mock would
+  // become an unrelated HTTP 500 in the paused Express request.
+  const late = start();
+  let winner;
+  try {
+    await Promise.race([paused.promise, late.then(() => assert.fail('Payment never reached reservation'))]);
+    winner = await finish();
+  } finally {
+    resume.resolve();
+    // Drain both requests before teardown, preserving the first failure.
+    await Promise.allSettled([late]);
+  }
+  return { winner, late: await late };
 }
 
 test('a late confirmation returns the winning receipt and commits the coupon once', async (t) => {
@@ -279,9 +296,7 @@ test('a late confirmation returns the winning receipt and commits the coupon onc
   const init = await api(p + '/payments', buyer, { requestId, items, delivery, quoteId, coupon });
   const path = root + '/confirm-payment/' + init.intent;
   const confirm = () => api(path, buyer, { requestId, outcome: 'successful' });
-  let winner;
-  finishBeforeReservation(t, async () => { winner = await confirm(); });
-  const late = await confirm();
+  const { winner, late } = await finishBeforeReservation(t, confirm, confirm);
   assert.deepEqual(late, winner);
   assert.equal(late.totalAmount, 290);
   assert.equal(late.discount.amount, 10);
@@ -435,6 +450,13 @@ test('custom storefronts require DNS, hosting, premium access and a matching pub
 });
 
 test('test subscription requires verified matched Premium plan, development fallback disabled', async (t) => {
+  const saved = { ...process.env };
+  t.after(() => {
+    for (const key of ['NODE_ENV', 'DEV_PLAN_SWITCHING', 'BILLING_MODE', 'STORE_TEST_MERCHANTS']) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
   process.env.NODE_ENV = 'staging';
   process.env.DEV_PLAN_SWITCHING = 'false';
   process.env.BILLING_MODE = 'sandbox';
@@ -491,10 +513,30 @@ test('test subscription requires verified matched Premium plan, development fall
     'x-razorpay-signature': createHmac('sha256', m.webhook).update(JSON.stringify(body)).digest('hex'),
   };
   await api(hook, null, body, 'POST', 400);
-  finishBeforeReservation(t, () => api(hook, null, body, 'POST', 200, headers));
-  const receipt = await api(confirm, buyer, confirmation);
-  for (let i = 0; i < 2; i++) await api(hook, null, body, 'POST', 200, headers);
-  assert.equal((await api(confirm, buyer, confirmation)).paymentMethod, 'razorpay_test');
+  const stock = async () => (await Product.findById(product.id)).variants[0].sizes[0].stock;
+  const initialStock = await stock();
+  const key = { storeId: store.id, checkoutRequestId: requestId };
+  const topology = await mongoose.connection.db.admin().command({ hello: 1 });
+  if (!topology.setName && topology.msg !== 'isdbgrid') {
+    // Staging must refuse non-transactional order writes. Only the local test
+    // can retry on standalone MongoDB using the serialized inventory path.
+    const blocked = await api(hook, null, body, 'POST', 503, headers);
+    assert.equal(blocked.error, 'Order storage is not ready');
+    assert.equal(await Order.countDocuments(key), 0);
+    assert.equal(await stock(), initialStock);
+    process.env.NODE_ENV = 'test';
+  }
+  const notify = () => api(hook, null, body, 'POST', 200, headers);
+  const submit = () => api(confirm, buyer, confirmation);
+  const { winner, late: receipt } = await finishBeforeReservation(t, submit, notify);
+  assert.equal(winner.received, true);
+  assert.equal(receipt.paymentMethod, 'razorpay_test');
+  const [retry] = await Promise.all([submit(), notify(), notify()]);
+  assert.deepEqual(retry, receipt);
+  const captures = await mongoose.models.PlatformLedger.find({
+    storeId: store.id, source: 'merchant', kind: 'capture', payment: payment.id,
+  });
+  assert.deepEqual(captures.map(entry => entry.amount), [payment.amount]);
   // A different payment must never replace the winner, even for the same provider order.
   const second = { ...payment, id: 'pay_other' };
   client.payments.fetch = async (id) => id === second.id ? second : payment;
@@ -503,6 +545,11 @@ test('test subscription requires verified matched Premium plan, development fall
     signature: createHmac('sha256', m.secret).update(second.order_id + '|' + second.id).digest('hex'),
   }, 'POST', 409);
   assert.equal((await api(confirm, buyer, confirmation)).orderId, receipt.orderId);
-  assert.equal((await mongoose.models.StorePayment.findById(opened.intent)).payment, payment.id);
+  const intent = await mongoose.models.StorePayment.findById(opened.intent);
+  assert.equal(intent.state, 'successful');
+  assert.equal(intent.payment, payment.id);
+  assert.equal(intent.order.toString(), receipt.orderId);
+  assert.equal(await Order.countDocuments(key), 1);
+  assert.equal(await stock(), initialStock - items[0].quantity);
   assert.equal(await Order.countDocuments({ paymentMethod: 'razorpay_test' }), 1);
 });
