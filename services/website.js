@@ -18,8 +18,11 @@ export function publicWebsite(published, plan) {
   const content = websiteSchema.parse(published ?? {});
   const template = effectiveTemplate(content, choicesFor(plan));
   const { branding, announcement, hero, about, contact } = content;
+  const labels = { ...content.labels };
+  if (!contact.enabled) delete labels.contactIntro;
+  if (!content.faq.enabled) delete labels.faqIntro;
   return {
-    template, branding, labels: content.labels,
+    template, branding, labels,
     accents: hero.enabled ? { [template.id]: content.accents[template.id] } : {},
 
     homepage: {
@@ -47,6 +50,9 @@ export function sellerWebsite(record, plan) {
   const usingFallback = draft.template !== content.template;
   return {
     plan, templates: choices, catalog: templates, fonts, usingFallback, draft,
+    // Filters show every design included in a tier, including inherited ones.
+    templateAccess: Object.fromEntries(['free', 'basic', 'premium'].map(tier =>
+      [tier, choicesFor(tier).map(t => t.id)])),
     publishedTemplate: effectiveTemplate(record?.published, choices).id,
     retainedTemplate: usingFallback ? templates.find(t => t.id === content.template).name : undefined,
     revision: record?.revision ?? 0, updatedAt: record?.updatedAt ?? null,

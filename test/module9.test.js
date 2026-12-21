@@ -244,6 +244,7 @@ test('template catalog, ownership, locked writes and reversible three-tier publi
     const state = await editor();
     assert.deepEqual(state.templates.map(t => t.id), ids.slice(0, limit));
     assert.deepEqual(state.catalog.map(t => t.id), ids);
+    assert.deepEqual(state.templateAccess, { free: ids.slice(0, 1), basic: ids.slice(0, 6), premium: ids });
     assert.equal(state.publishedTemplate, (await live()).template.id);
     return state;
   };
@@ -262,14 +263,23 @@ test('template catalog, ownership, locked writes and reversible three-tier publi
     await switchTo('premium', 17);
     const image = 'https://images.example.test/patterns.jpg';
     await WebsiteAsset.create({ storeId: owner.store.id, url: image, publicId: 'patterns' });
-    assert.equal((await save(owner, 0, { template: 'bloom', hero: { desktopImage: image },
+    assert.equal((await save(owner, 0, { template: 'bloom',
+      hero: { desktopImage: image, heading: 'Our spring edit', buttonText: 'Browse the collection' },
+      labels: { featured: 'Chosen by our team' },
+      homepage: { featuredProductIds: [owner.product.id] },
       branding: { primaryColor: '#373844', headingFont: 'DM Sans' } })).status, 200);
     assert.equal((await live()).template.id, 'orbit');
     assert.equal((await editor()).draft.template, 'bloom');
     let revision = 1;
     for (const template of ids) {
       assert.equal((await publish(revision++, { template })).status, 200);
-      assert.equal((await live()).template.id, template);
+      const site = await live();
+      assert.equal(site.template.id, template);
+      assert.equal(site.hero.heading, 'Our spring edit');
+      assert.equal(site.hero.buttonText, 'Browse the collection');
+      assert.equal(site.hero.desktopImage, image);
+      assert.equal(site.labels.featured, 'Chosen by our team');
+      assert.deepEqual(site.homepage.featuredProductIds, [owner.product.id]);
     }
     assert.equal((await request(other)).data.revision, 0);
     assert.equal((await save(other, 0, { hero: { desktopImage: image } })).status, 404);
@@ -326,6 +336,38 @@ test('storefront slides, policy visibility and publication stay scoped to the cu
   assert.equal(shop.policies.shippingPolicy.content, draft.policies.shippingPolicy.content);
   assert.doesNotMatch(JSON.stringify(shop), /Hidden/);
   assert.equal((await request(owner)).data.draft.homepage.promotionalBanners[0].heading, 'Hidden campaign');
+});
+
+test('seller page text is private until published, scoped to the store, and limited to display fields', async () => {
+  const owner = await seller('pages'), second = await seller('neighbor');
+  const read = async () => (await request(null, '/api/public/pages/website')).data;
+  const publish = (revision, draft) => request(owner, root + '/publish', 'POST', { revision, draft });
+  const labels = {
+    catalogTitle: 'Summer collection', productNote: 'Made by hand', addToCart: 'Add to bag',
+    cartNote: 'Packed without plastic', checkoutNote: 'Allow two working days', thankYou: 'See you soon',
+    contactIntro: 'Private contact copy', faqIntro: 'Private FAQ copy',
+  };
+  for (const invalid of [{ checkoutNote: '<html>' }, { productNote: 'x'.repeat(321) },
+    { checkoutTitle: 'y'.repeat(51) }, { totalAmount: '0' }, { paymentMethod: 'paid' }]) {
+    assert.equal((await save(owner, 0, { labels: invalid })).status, 400);
+  }
+  assert.equal((await save(owner, 0, { labels })).status, 200);
+  assert.equal((await read()).labels.catalogTitle, '');
+  assert.equal((await request(second)).data.draft.labels.checkoutNote, '');
+  assert.equal((await publish(1, { labels: { cartTitle: 'Your bag' } })).status, 200);
+  const live = await read();
+  assert.equal(live.labels.cartTitle, 'Your bag');
+  assert.equal(live.labels.productNote, labels.productNote);
+  assert.equal(live.labels.checkoutNote, labels.checkoutNote);
+  assert.doesNotMatch(JSON.stringify(live), /Private contact copy|Private FAQ copy/);
+  assert.equal((await publish(2, { contact: { enabled: true, phone: '1234567890' },
+    faq: { enabled: true, items: [{ question: 'When?', answer: 'Tomorrow' }] } })).status, 200);
+  const published = await read();
+  for (const [key, value] of Object.entries(labels)) assert.equal(published.labels[key], value);
+  assert.equal((await save(owner, 3, { labels: { addToCart: '' } })).status, 200);
+  assert.equal((await read()).labels.addToCart, 'Add to bag');
+  assert.equal((await publish(4)).status, 200);
+  assert.equal((await read()).labels.addToCart, '');
 });
 
 test('editable accents, tenant-scoped spotlights and disabled fields stay private', async () => {

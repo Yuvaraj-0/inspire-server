@@ -128,10 +128,28 @@ const internalLink = text(2048).refine(value => {
 }).default('');
 const policy = group({ enabled: z.boolean().default(false), heading: optionalText(150), content: optionalText(12000) });
 const alt = optionalText(180);
-const labels = group(Object.fromEntries(
-  ['home','products','about','contact','featured','categories','arrivals','footer','contactHeading','viewAll','storyLink']
-    .map(key => [key, optionalText(key === 'footer' ? 160 : 50)]),
-));
+// Storefront copy is plain text. Pricing, payment instructions and order state
+// are supplied by checkout, never by a website draft.
+const labels = group({
+  ...Object.fromEntries([
+    'home','products','about','contact','featured','categories','arrivals','contactHeading','viewAll','storyLink',
+    'cartLink','menu','browse','spotlight','featureLink','favourites','care','quickView','readMore',
+    'catalogTitle','search','allCategories','noResults','details','specifications','addToCart',
+    'buyNow','buyWithCart','related','recent','backToShop','fullDetails',
+    'storyTitle','missionTitle','contactTitle','mapLink','faqLink','faqTitle','explore',
+    'cartTitle','emptyCart','continueShopping','viewCart','checkoutLink','backToCart',
+    'checkoutTitle','contactDetails','deliveryDetails','summaryTitle','trackOrder',
+  ].map(key => [key, optionalText(50)])),
+  footer: optionalText(160),
+  catalogIntro: optionalText(320),
+  emptyCatalog: optionalText(160),
+  productNote: optionalText(320),
+  contactIntro: optionalText(320),
+  faqIntro: optionalText(320),
+  cartNote: optionalText(320),
+  checkoutNote: optionalText(320),
+  thankYou: optionalText(320),
+});
 // A closed map supplies missing keys on old documents and permits partial edits.
 const accents = group(Object.fromEntries(templates.map(({ id }) => [id, group({
   caption: optionalText(60),
