@@ -3,7 +3,7 @@ import Product from '../models/Product.js';
 import { WebsiteAsset, defaultTemplate, fonts, linkedCategory, templates, websiteSchema } from '../models/StoreContent.js';
 import { fail } from '../middleware/tenant.js';
 
-function choicesFor(plan) {
+export function choicesFor(plan) {
   const { templateAccess } = capabilities(plan).features;
   return templateAccess === 'all' ? templates : templates.filter(t => templateAccess.includes(t.id));
 }

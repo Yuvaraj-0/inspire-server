@@ -4,6 +4,7 @@ import { Router } from 'express';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { plans } from '../config/plans.js';
 import { catalog, providerFor } from '../models/BillingCatalog.js';
+import { choicesFor } from '../services/website.js';
 import Product from '../models/Product.js';
 import Store from '../models/Store.js';
 import { protect } from '../middleware/auth.js';
@@ -37,6 +38,15 @@ export async function billingWebhook(req, res) {
 }
 
 const router = Router();
+// Only public offers are anonymous. Never serialize the admin or provider record.
+router.get('/plans', async (_req, res) => {
+  const { items } = await catalog();
+  const offers = items.filter(item => item.listed).map(({ id, name, tier, price, productLimit }) => ({
+    id, name, tier, price, productLimit, templateCount: choicesFor(tier).length,
+  }));
+  res.set('Cache-Control', 'no-store').json({ plans: offers });
+});
+
 router.use(protect, getMyStore);
 const managedMessage = 'Your plan is managed by the platform. Contact support to change it.';
 router.post('/development-plan', async (req, res) => {

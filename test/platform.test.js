@@ -505,6 +505,21 @@ test('owner catalog edits, sandbox checkout, retained renewals and custom plan l
   t.mock.method(provider.subscriptions, 'create', async body => Object.assign(remote, body));
   t.mock.method(provider.subscriptions, 'fetch', async () => remote);
   const path = base + '/plans';
+  const publicOffers = async () => {
+    const response = await fetch(url + '/api/billing/plans');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const { plans } = await response.json();
+    for (const plan of plans) {
+      assert.deepEqual(Object.keys(plan).sort(), ['id', 'name', 'price', 'productLimit', 'templateCount', 'tier']);
+    }
+    return plans;
+  };
+  assert.deepEqual((await publicOffers()).map(p => [p.id, p.price, p.templateCount]),
+    [['free', 0, 1], ['basic', 299, 6], ['premium', 699, 17]]);
+  await api('/api/billing/me', null, undefined, 401);
+  await api('/api/billing/plans', null, {}, 401);
+  await api(path, null, undefined, 401);
   const user = await User.create({ email: 'studio@example.test' });
   const shop = await Store.create({ name: 'Studio', slug: 'studio', ownerId: user.id });
   const who = session(user);
@@ -517,6 +532,8 @@ test('owner catalog edits, sandbox checkout, retained renewals and custom plan l
   await api(path, auth, { ...create, id: 'free', tier: 'free', create: false }, 400);
   await api(path, auth, { ...create, providerId: 'plan_new' }, 503);
   await api(path, auth, create, 201);
+  assert.deepEqual((await publicOffers()).at(-1), { id: 'studio', name: 'Studio', tier: 'premium',
+    price: 799, productLimit: 1, templateCount: 17 });
   await api(path, auth, create, 409);
   const billing = () => api('/api/billing/me', who);
   const data = await billing();
@@ -530,6 +547,7 @@ test('owner catalog edits, sandbox checkout, retained renewals and custom plan l
   const edit = { ...create, create: false, revision: 1, price: 899, providerId: 'plan_new' };
   await api(path, auth, edit);
   await api(path, auth, edit, 409);
+  assert.equal((await publicOffers()).at(-1).price, 899);
   assert.equal((await billing()).plans.at(-1).price, 799);
   const { syncWebhook } = await import('../services/billing.js');
   Object.assign(remote, { status: 'active', current_end: Math.floor(Date.now() / 1000) + 3600 });
@@ -545,6 +563,7 @@ test('owner catalog edits, sandbox checkout, retained renewals and custom plan l
   await api('/api/seller/products', who, product, 201);
   await api('/api/seller/products', who, product, 402);
   await api(path, auth, { ...edit, revision: 2, listed: false });
+  assert.equal((await publicOffers()).some(p => p.id === 'studio'), false);
   assert.equal((await billing()).plan, 'studio');
   assert.equal((await api('/api/billing/me', session(seller))).plans.some(p => p.id === 'studio'), false);
   await api(base + '/actions', auth, action(shop.id, 'change-plan', 'studio', { scope: user.id }), 400);
@@ -556,6 +575,9 @@ test('owner catalog edits, sandbox checkout, retained renewals and custom plan l
   await api(path, auth, { ...edit, revision: 3, id: 'basic', name: 'Essential', tier: 'basic',
     productLimit: 80, price: 399, providerId: '' });
   const changed = (await api('/api/billing/me', next)).plans.find(p => p.id === 'basic');
+  assert.deepEqual((await publicOffers()).find(p => p.id === 'basic'), {
+    id: 'basic', name: 'Essential', tier: 'basic', price: 399, productLimit: 80, templateCount: 6,
+  });
   assert.deepEqual([changed.name, changed.price, changed.productLimit, changed.checkout], ['Essential', 399, 80, false]);
   await api('/api/billing/subscribe/basic/4', next, {}, 503);
   assert.equal(await Subscription.exists({ userId: second.id }), null);
