@@ -7,6 +7,7 @@ import { fail } from '../middleware/tenant.js';
 import { transactions } from '../services/inventory.js';
 import { audit } from './access.js';
 import { verifyMonthly } from '../services/billing.js';
+import { automaticTestPlans, linkTestPlan } from '../services/testPlans.js';
 
 const schema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9-]{1,39}$/),
@@ -15,7 +16,7 @@ const schema = z.object({
   productLimit: z.number().int().min(1).max(100000),
   price: z.number().int().min(0).max(1000000),
   listed: z.boolean(),
-  providerId: z.string().trim().regex(/^(?:plan_[A-Za-z0-9_-]{1,80})?$/),
+  providerId: z.string().trim().regex(/^(?:plan_[A-Za-z0-9_-]{1,80})?$/).optional(),
   revision: z.number().int().nonnegative(),
   create: z.boolean(),
   reason: z.string().trim().min(5).max(240),
@@ -24,7 +25,7 @@ const schema = z.object({
 export async function getPlans(req, res) {
   const { items, revision } = await catalog();
   const { mode } = billingConfig();
-  res.json({ revision, mode, ready: ready(), items: items.map(p => ({
+  res.json({ revision, mode, ready: ready(), automaticTestPlans: automaticTestPlans(), items: items.map(p => ({
     ...p, providerId: p.providerId || '', effectiveId: providerFor(p, mode) || '',
   })) });
 }
@@ -46,23 +47,22 @@ export async function savePlan(req, res) {
   if (list.items.some(p => p.id !== id && p.name.toLowerCase() === name.toLowerCase()))
     throw fail(409, 'A plan already uses that name');
   const { mode } = billingConfig();
-  if (providerId) {
-    if (previous?.providerId === providerId && previous.price === price) item.providerMode = previous.providerMode;
-    else {
-      if (!ready()) throw fail(503, 'Configure Razorpay before linking a provider plan');
-      await verifyMonthly(billingProvider(), providerId, item);
-      item.providerMode = mode;
-    }
+  // Older editors may resend the old ID on a price change. Only a distinct,
+  // explicitly supplied ID is a manual override and it must still be verified.
+  const automatic = price > 0 && automaticTestPlans() &&
+    (!providerId || providerId === previous?.providerId || providerId === providerFor(previous, mode));
+  const reprice = previous?.price !== price;
+  const keepLink = !reprice && (automatic || providerId === undefined || providerId === previous?.providerId);
+  if (keepLink) {
+    item.providerId = previous.providerId;
+    item.providerMode = previous.providerMode;
   }
-  const linked = providerFor(item, mode);
-  if (linked && list.items.some(p => p.id !== id && providerFor(p, mode) === linked))
-    throw fail(409, 'This provider plan is already linked to another offer');
-  const items = create ? [...list.items, item] : list.items.map(p => p.id === id ? item : p);
   const describe = p => p ? [p.name, p.tier, '₹' + p.price, p.productLimit + ' products',
     p.listed ? 'listed' : 'hidden', p.providerId || 'default'].join(' · ') : 'new';
   const log = { target: id, reason, change: describe(previous) + ' → ' + describe(item) };
   const action = create ? 'create-plan' : 'edit-plan';
   await audit(req, action, 'requested', log);
+  const items = create ? [...list.items, item] : list.items.map(p => p.id === id ? item : p);
   const save = async () => {
     const result = await BillingCatalog.updateOne({ _id: 'monthly', revision },
       { $set: { items }, $inc: { revision: 1 } }, { upsert: revision === 0 });
@@ -70,6 +70,17 @@ export async function savePlan(req, res) {
     await audit(req, action, 'success', log);
   };
   try {
+    if (automatic && reprice) {
+      await linkTestPlan(item);
+    } else if (providerId && !keepLink) {
+      if (!ready()) throw fail(503, 'Configure Razorpay before linking a provider plan');
+      await verifyMonthly(billingProvider(), providerId, item);
+      item.providerMode = mode;
+    }
+    const linked = providerFor(item, mode);
+    if (linked && list.items.some(p => p.id !== id && providerFor(p, mode) === linked))
+      throw fail(409, 'This provider plan is already linked to another offer');
+    log.change = describe(previous) + ' → ' + describe(item);
     if (transactions()) await mongoose.connection.transaction(save);
     else await save();
   } catch (err) {
@@ -77,5 +88,5 @@ export async function savePlan(req, res) {
     if (err.code === 11000) throw fail(409, 'Catalog changed. Refresh before saving.');
     throw err;
   }
-  res.status(create ? 201 : 200).json({ ok: true, revision: revision + 1 });
+  res.status(create ? 201 : 200).json({ ok: true, revision: revision + 1, testPlanLinked: automatic && reprice });
 }

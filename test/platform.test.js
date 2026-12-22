@@ -497,7 +497,14 @@ test('owner catalog edits, sandbox checkout, retained renewals and custom plan l
   });
   const { getRazorpay } = await import('../routes/checkout.js');
   const provider = getRazorpay();
-  const plans = { plan_studio: 79900, plan_new: 89900 };
+  const plans = { plan_studio: 79900, plan_new: 89900, plan_default: 29900 };
+  const created = [];
+  t.mock.method(provider.plans, 'create', async body => {
+    const id = 'plan_auto_' + (created.length + 1);
+    created.push({ ...body, id });
+    plans[id] = body.item.amount;
+    return { id };
+  });
   t.mock.method(provider.plans, 'fetch', async id => ({
     id, period: 'monthly', interval: 1, item: { currency: 'INR', amount: plans[id] },
   }));
@@ -505,6 +512,7 @@ test('owner catalog edits, sandbox checkout, retained renewals and custom plan l
   t.mock.method(provider.subscriptions, 'create', async body => Object.assign(remote, body));
   t.mock.method(provider.subscriptions, 'fetch', async () => remote);
   const path = base + '/plans';
+  assert.equal((await api(path, auth)).automaticTestPlans, true);
   const publicOffers = async () => {
     const response = await fetch(url + '/api/billing/plans');
     assert.equal(response.status, 200);
@@ -572,13 +580,117 @@ test('owner catalog edits, sandbox checkout, retained renewals and custom plan l
   await Store.create({ name: 'Catalog', slug: 'plan-catalog', ownerId: second.id });
   const next = session(second);
   await api('/api/billing/subscribe/studio/3', next, {}, 409);
+  assert.equal(created.length, 0, 'manual IDs do not create plans');
   await api(path, auth, { ...edit, revision: 3, id: 'basic', name: 'Essential', tier: 'basic',
     productLimit: 80, price: 399, providerId: '' });
   const changed = (await api('/api/billing/me', next)).plans.find(p => p.id === 'basic');
   assert.deepEqual((await publicOffers()).find(p => p.id === 'basic'), {
     id: 'basic', name: 'Essential', tier: 'basic', price: 399, productLimit: 80, templateCount: 6,
   });
-  assert.deepEqual([changed.name, changed.price, changed.productLimit, changed.checkout], ['Essential', 399, 80, false]);
-  await api('/api/billing/subscribe/basic/4', next, {}, 503);
-  assert.equal(await Subscription.exists({ userId: second.id }), null);
+  assert.deepEqual([changed.name, changed.price, changed.productLimit, changed.checkout], ['Essential', 399, 80, true]);
+  assert.equal((await api(path, auth)).items.find(p => p.id === 'basic').effectiveId, 'plan_auto_1');
+  assert.equal(created[0].period, 'monthly');
+  assert.equal(created[0].interval, 1);
+  assert.deepEqual(created[0].item, { name: 'Essential', currency: 'INR', amount: 39900 });
+  remote.id = 'sub_essential';
+  remote.status = 'created';
+  await api('/api/billing/subscribe/basic/4', next, {});
+  assert.equal(remote.plan_id, 'plan_auto_1');
+
+  const fresh = { ...create, id: 'plus', name: 'Plus', providerId: undefined, revision: 4, price: 399 };
+  await api(path, who, fresh, 403);
+  await api(path, auth, { ...fresh, revision: 3 }, 409);
+  await api(path, auth, { ...fresh, name: 'Essential' }, 409);
+  assert.equal(created.length, 1);
+  assert.equal((await api(path, auth, fresh, 201)).testPlanLinked, true);
+  const latest = async () => (await api(path, auth)).items.at(-1);
+  assert.equal((await latest()).effectiveId, 'plan_auto_2', 'equal prices on different offers stay separate');
+  const update = { ...fresh, create: false, revision: 5, name: 'Plus Pro', productLimit: 33 };
+  await api(path, auth, update);
+  assert.equal((await latest()).effectiveId, 'plan_auto_2');
+  assert.equal(created.length, 2, 'metadata edits keep the existing ID');
+  // Older editors resend the original ID even when the price changed.
+  await api(path, auth, { ...update, revision: 6, price: 999, providerId: 'plan_auto_2' });
+  assert.equal((await latest()).effectiveId, 'plan_auto_3');
+  assert.equal(plans.plan_auto_3, 99900);
+  await api(path, auth, { ...update, revision: 7 });
+  assert.equal((await latest()).effectiveId, 'plan_auto_2');
+  assert.equal(created.length, 3, 'returning to a previous price reuses the verified plan');
+  await api(path, auth, { ...update, id: 'basic', tier: 'basic', name: 'Basic', price: 299, revision: 8 });
+  assert.equal((await api(path, auth)).items.find(p => p.id === 'basic').effectiveId, 'plan_default');
+  assert.equal(created.length, 3);
+  const old = await Subscription.findOne({ userId: second.id });
+  assert.deepEqual([old.providerPlanId, old.monthlyPrice], ['plan_auto_1', 399]);
+  const free = { ...update, tier: 'free', name: 'Free', id: 'free', revision: 9, price: 0 };
+  await api(path, auth, free);
+  assert.equal(created.length, 3);
+});
+
+test('automatic test plans recover provider failures, preserve the catalog and serialize duplicate saves', async t => {
+  const testEnv = {
+    BILLING_MODE: 'sandbox', RAZOR_TEST_API_KEY: 'rzp_test_recovery', RAZOR_KEY_SECRET: randomUUID(),
+    RAZOR_WEBHOOK_SECRET: randomUUID(),
+  };
+  const original = { ...process.env };
+  Object.assign(process.env, testEnv);
+  t.after(() => {
+    for (const k of Object.keys(testEnv)) {
+      if (original[k] === undefined) delete process.env[k];
+      else process.env[k] = original[k];
+    }
+  });
+  const { getRazorpay } = await import('../routes/checkout.js');
+  const provider = getRazorpay();
+  const path = base + '/plans';
+  const list = () => api(path, auth);
+  const initial = await list();
+  const draft = { id: 'recovery', name: 'Recovery', tier: 'basic', productLimit: 15, listed: true,
+    price: 350, create: true, revision: initial.revision, reason: 'Automatic checkout test' };
+  const rows = [];
+  let behavior = 'reject';
+  t.mock.method(provider.plans, 'create', async body => {
+    if (behavior === 'reject') throw { statusCode: 400, error: 'private-provider-message' };
+    const entry = { id: 'plan_recover_' + rows.length, ...body };
+    rows.push(entry);
+    if (behavior === 'timeout') throw new Error('private-provider-message');
+    return entry;
+  });
+  t.mock.method(provider.plans, 'all', async () => ({ items: rows }));
+  t.mock.method(provider.plans, 'fetch', async id => {
+    const entry = rows.find(p => p.id === id);
+    return behavior === 'mismatch' ? { ...entry, interval: 2 } : entry;
+  });
+  process.env.RAZOR_WEBHOOK_SECRET = '';
+  await api(path, auth, draft, 503);
+  process.env.RAZOR_WEBHOOK_SECRET = testEnv.RAZOR_WEBHOOK_SECRET;
+  assert.equal(provider.plans.create.mock.callCount(), 0);
+  assert.doesNotMatch((await api(path, auth, draft, 502)).error, /private-provider-message/);
+  behavior = 'timeout';
+  assert.doesNotMatch((await api(path, auth, draft, 503)).error, /private-provider-message/);
+  assert.deepEqual(await list(), initial);
+  behavior = 'mismatch';
+  await api(path, auth, draft, 503);
+  assert.deepEqual(await list(), initial);
+  behavior = 'ok';
+  await api(path, auth, draft, 201);
+  assert.equal(rows.length, 1);
+  assert.equal((await list()).items.at(-1).effectiveId, rows[0].id);
+  const edit = { ...draft, create: false, price: 420, revision: initial.revision + 1 };
+  const originalLink = await list();
+  behavior = 'reject';
+  await api(path, auth, edit, 502);
+  assert.deepEqual(await list(), originalLink, 'failed reprice preserves the price, revision and checkout link');
+  behavior = 'ok';
+  const submit = () => fetch(url + path, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + auth.token,
+      'x-platform-proof': auth.proof }, body: JSON.stringify(edit),
+  }).then(r => r.status);
+  assert.deepEqual((await Promise.all([submit(), submit()])).sort(), [200, 409]);
+  assert.equal(rows.length, 2);
+  assert.equal((await list()).items.at(-1).effectiveId, rows[1].id);
+  process.env.BILLING_MODE = 'off';
+  assert.equal((await list()).automaticTestPlans, false);
+  await api(path, auth, { ...draft, id: 'manual', name: 'Manual', revision: edit.revision + 1 }, 201);
+  assert.equal(rows.length, 2);
+  assert.equal((await list()).items.at(-1).effectiveId, '');
 });

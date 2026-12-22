@@ -54,6 +54,12 @@ shop, analytics and paid checkout need an explicitly designated legacy store.
    A checkout success screen alone cannot activate a plan.
    [Subscription integration](https://razorpay.com/docs/payments/subscriptions/integration-guide/),
    [webhook events](https://razorpay.com/docs/webhooks/subscriptions/)
+
+   In sandbox mode, adding a paid offer or changing its price in Super Admin → Billing plans
+   creates or reuses a monthly INR test plan. The API verifies the price before publishing it.
+   Existing subscribers keep their renewal price. If a save times out, retry with the same
+   plan code and price so the API can recover the previous request. If the request is still
+   pending, wait two minutes before retrying. Automatic creation never uses live keys.
 4. Use sandbox subscriptions only on staging. Production startup rejects sandbox
    keys. Keep live billing disabled pending approval. Customer payments remain
    test-only. The Free, Basic and Premium limits are 10, 100 and 500 products.

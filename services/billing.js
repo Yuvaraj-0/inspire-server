@@ -22,7 +22,7 @@ export async function verifyMonthly(rp, id, item) {
   let plan;
   try { plan = await rp.plans.fetch(id); }
   catch { throw fail(503, 'Could not verify the Razorpay plan. Check the plan ID and account.'); }
-  if (plan.id !== id || plan.period !== 'monthly' || plan.interval !== 1 ||
+  if (!plan || plan.id !== id || plan.period !== 'monthly' || plan.interval !== 1 ||
       plan.item?.currency !== 'INR' || plan.item.amount !== item.price * 100)
     throw fail(503, 'Razorpay must match the monthly INR price for ' + item.name);
 }
