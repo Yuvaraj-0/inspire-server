@@ -54,7 +54,7 @@ router.get('/:slug/website', async (req, res) => {
     ...publicWebsite(record?.published, plan),
     ...(customDomain && { customDomain }),
     ...(features.premiumTools && {identity:await branding(req.store.id),ratings:await ratings(req.store._id)}),
-    features: { ...(features.premiumTools && {premiumTools:true,online:await method(req.store.id)}), whatsappOrdering: features.whatsappOrdering && !!whatsappNumber(req.store.whatsapp) },
+    features: { ...(features.premiumTools && {premiumTools:true,online:await method(req.store.id, req.store.ownerId)}), whatsappOrdering: features.whatsappOrdering && !!whatsappNumber(req.store.whatsapp) },
   });
 });
 

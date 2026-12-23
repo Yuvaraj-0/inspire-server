@@ -14,6 +14,10 @@ import { scope, model, oid, read, found, preferences, preference } from './core.
 import { priced, hash, settleCoupon } from './coupons.js';
 import { completed } from './customers.js';
 import { combineLines } from './lines.js';
+import { partnerConfig } from '../config/partner.js';
+import {
+  partnerLink, partnerStore, partnerProvider, partnerRoutes, disconnectPartner, setPartnerEnabled, needsReconnect,
+} from './razorpayPartner.js';
 const Intent = model(
   'StorePayment',
   {
@@ -22,6 +26,7 @@ const Intent = model(
     snapshot: Object,
     amount: Number,
     merchant: String,
+    oauth: Boolean,
     mode: String,
     reference: String,
     state: String,
@@ -60,9 +65,14 @@ function provider(storeId) {
     rp: merchantClient(m.key, m.secret),
   };
 }
-export async function method(storeId) {
+const partnerMode = link => link.mode === 'live' ? 'razorpay' : 'razorpay_test';
+async function activeMethod(storeId, owner, link) {
+  if (link) return (!owner || link.owner.equals(owner)) && link.enabled && !needsReconnect(link) ? partnerMode(link) : null;
   const p = provider(storeId);
   return p && (await preferences.findOne({ storeId }))?.online ? p.mode : null;
+}
+export async function method(storeId, owner) {
+  return activeMethod(storeId, owner, await partnerLink(storeId));
 }
 function verify(secret, message, signature) {
   if (
@@ -105,7 +115,8 @@ async function finalize(row, payment) {
       ({order}=await serial(row.storeId,()=>persistOrder({
         ...fields,
         ...key,
-        paymentId:payment,testPayment:true,paymentMethod: row.mode,
+        paymentId:payment,testPayment:row.mode !== 'razorpay',paymentMethod: row.mode,
+        ...(row.mode === 'razorpay' && { paymentStatus: 'paid', razorpayOrderId: row.reference }),
         status: 'pending',
         statusHistory: [{ status: 'pending' }],
       },couponId,row.request)));
@@ -115,7 +126,7 @@ async function finalize(row, payment) {
       if (!order) throw fail(409, 'First purchase discount already used');
     }
   }
-  if (order.paymentMethod !== row.mode) throw fail(409, 'Checkout already completed');
+  if (order.paymentMethod !== row.mode || order.paymentId !== payment) throw fail(409, 'Checkout already completed');
   const result = await Intent.updateOne(
     { ...intent, payment, $or: [{ state: 'confirming' }, { state: 'successful', order: order.id }] },
     { $set: { state: 'successful', order: order.id }, $unset: { 'snapshot.deliveryPin': 1 } },
@@ -135,33 +146,55 @@ async function captured(p, row, payment) {
     Number(entity.amount) !== row.amount
   )
     throw fail(409, 'Payment not confirmed');
-  await post({mode:'sandbox',source:'merchant',storeId:row.storeId,at:new Date((entity.created_at||Math.floor(Date.now()/1000))*1000),kind:'capture',reference:payment,payment,amount:row.amount});
+  await post({mode:ledgerMode(p),source:'merchant',storeId:row.storeId,at:new Date((entity.created_at||Math.floor(Date.now()/1000))*1000),kind:'capture',reference:payment,payment,amount:row.amount});
   try{return await finalize(row,payment)}catch(error){
   await Incident.updateOne({key:'merchant:'+row.id+':'+payment},{$set:{storeId:row.storeId,reference:payment,kind:'capture-review',status:'open'}},{upsert:true});throw error;
   }
 }
-export async function merchantHook(req, res) {
-  const merchant = provider(req.params.storeId);
-  if (!merchant?.rp) throw fail(404, 'Merchant unavailable');
-  verify(merchant.webhook, req.body, req.get('x-razorpay-signature'));
-  let event;
+const ledgerMode = merchant => merchant.mode === 'razorpay' ? 'live' : 'sandbox';
+function signedEvent(req, secret) {
+  if (!Buffer.isBuffer(req.body)) throw fail(400, 'Invalid payload');
+  verify(secret, req.body, req.get('x-razorpay-signature'));
   try {
-    event = JSON.parse(req.body);
+    return JSON.parse(req.body);
   } catch {
     throw fail(400, 'Invalid payload');
   }
+}
+export async function partnerHook(req, res) {
+  const config = partnerConfig();
+  if (!config) throw fail(404, 'Partner unavailable');
+  const event = signedEvent(req, config.webhook);
+  if (typeof event?.account_id !== 'string') throw fail(400, 'Missing merchant');
+  const link = await partnerStore(event.account_id);
+  if (!link) throw fail(403, 'Unexpected merchant');
+  const merchant = await partnerProvider(link.storeId, event.account_id);
+  if (!merchant) throw fail(503, 'Merchant authorization unavailable');
+  return handleEvent(event, merchant, link.storeId, res);
+}
+export async function merchantHook(req, res) {
+  const merchant = provider(req.params.storeId);
+  if (!merchant?.rp) throw fail(404, 'Merchant unavailable');
+  return handleEvent(signedEvent(req, merchant.webhook), merchant, req.params.storeId, res);
+}
+async function handleEvent(event, merchant, storeId, res) {
   if (event?.account_id !== merchant.merchant) throw fail(403, 'Unexpected merchant');
-  if (event.event==='refund.processed')await refundEvent(event,'sandbox',merchant.rp,req.params.storeId);
+  if (event.event==='refund.processed') {
+    // An OAuth account can also take payments outside this storefront.
+    if (merchant.oauth && !await Intent.exists({ storeId, oauth: true, merchant: merchant.merchant,
+      mode: merchant.mode, payment: String(event.payload?.refund?.entity?.payment_id) })) return res.json({ received: true });
+    await refundEvent(event,ledgerMode(merchant),merchant.rp,storeId);
+  }
   if (event.event === 'payment.captured' || event.event === 'payment.failed') {
     const entity = event.payload?.payment?.entity;
     if (typeof entity?.id !== 'string' || typeof entity.order_id !== 'string') throw fail(400, 'Invalid payment');
-    const row = found(
-      await Intent.findOne({
-        storeId: req.params.storeId,
+    const row = await Intent.findOne({
+        storeId, mode: merchant.mode, oauth: merchant.oauth ? true : { $ne: true },
         reference: entity.order_id,
         merchant: merchant.merchant,
-      }),
-    );
+      });
+    if (merchant.oauth && !row) return res.json({ received: true });
+    found(row);
     if (event.event === 'payment.failed') {
       const failed = await merchant.rp.payments.fetch(entity.id);
       if (
@@ -172,7 +205,7 @@ export async function merchantHook(req, res) {
         failed.currency !== 'INR'
       )
         throw fail(400, 'Unexpected failure notification');
-      await post({mode:'sandbox',source:'merchant',storeId:row.storeId,at:new Date(),kind:'failed',reference:failed.id,payment:failed.id,amount:row.amount});
+      await post({mode:ledgerMode(merchant),source:'merchant',storeId:row.storeId,at:new Date(),kind:'failed',reference:failed.id,payment:failed.id,amount:row.amount});
       await Intent.updateOne(
         { _id: row.id, storeId: row.storeId, state: 'pending' },
         { $set: { failedAttempt: entity.id } },
@@ -204,7 +237,7 @@ confirmations.post('/:id', limit, optionalAuth, async (req, res) => {
       buyer: req.user?._id || null,
     }),
   );
-  const p = provider(req.store.id);
+  const p = row.oauth ? await partnerProvider(req.store.id, row.merchant) : provider(req.store.id);
   if (!p || row.mode !== p.mode || row.merchant !== p.merchant) throw fail(403, 'Merchant unavailable');
   if (p.mode === 'simulation') {
     if (!body.outcome) throw fail(400, 'Choose a simulation result');
@@ -219,29 +252,47 @@ confirmations.post('/:id', limit, optionalAuth, async (req, res) => {
     }
     return res.json({ state: body.outcome });
   }
+  if (!body.payment || body.outcome) throw fail(400, 'Missing payment details');
   verify(p.secret, row.reference + '|' + body.payment, body.signature);
   res.json(await captured(p, row, body.payment));
 });
 export function payments(shop, seller) {
+  partnerRoutes(seller);
   seller.get('/payments', async (req, res) => {
-    const p = provider(req.store.id);
+    const config = partnerConfig();
+    const link = await partnerLink(req.store.id);
+    if (link && !link.owner.equals(req.user._id)) throw fail(403, 'Contact support to review this store account.');
     res.json({
-      mode: p?.mode,
-      enabled: !!(await method(req.store.id)),
+      mode: link ? partnerMode(link) : provider(req.store.id)?.mode,
+      partner: config && { mode: config.mode, merchant: link?.merchant, reconnect: needsReconnect(link) },
+      enabled: !!(await activeMethod(req.store.id, req.user._id, link)),
       rows: await Intent.find(scope(req))
         .sort({ createdAt: -1 })
         .select('amount mode reference state order payment failedAttempt createdAt expires'),
     });
   });
   seller.put('/payments', async (req, res) => {
-    const patch = read(z.object({ online: z.boolean() }).strict(), req.body);
-    if (patch.online && !provider(req.store.id)) throw fail(503, 'No merchant account connected');
-    await preference(req, patch);
+    const patch = read(z.object({ online: z.boolean(), merchant: z.string().optional(), mode: z.string().optional() }).strict(), req.body);
+    const link = await partnerLink(req.store.id);
+    if (link) {
+      if (!link.owner.equals(req.user._id) || patch.merchant !== link.merchant || patch.mode !== partnerMode(link))
+        throw fail(409, 'Payment connection changed. Refresh before continuing.');
+      if (patch.online && needsReconnect(link)) throw fail(409, 'Reconnect Razorpay before enabling payments.');
+      await setPartnerEnabled(link, patch.online);
+    } else {
+      if (patch.merchant || (patch.online && !provider(req.store.id))) throw fail(503, 'No merchant account connected');
+      await preference(req, { online: patch.online });
+    }
     res.json({ ok: true });
   });
   shop.post('/payments', limit, optionalAuth, async (req, res) => serial(req.store.id,async()=>{
-    const p = provider(req.store.id);
-    if (!p || !(await method(req.store.id))) throw fail(403, 'Online payments disabled');
+    const link = await partnerLink(req.store.id);
+    const active = await activeMethod(req.store.id, req.store.ownerId, link);
+    if (!active) throw fail(403, 'Online payments disabled');
+    if ((active === 'razorpay' || req.body?.mode) && req.body?.mode !== active)
+      throw fail(409, 'Payment method changed. Reload and select a payment method.');
+    const p = link ? await partnerProvider(req.store.id, link.merchant) : provider(req.store.id);
+    if (!p || p.mode !== active) throw fail(403, 'Online payments disabled');
     const request = read(z.string().uuid(), req.body?.requestId);
     const lines = combineLines(req.body.items);
     const fields = checkoutFields(req.body.delivery, lines, req.user?._id || null);
@@ -272,12 +323,14 @@ export function payments(shop, seller) {
         state: 'creating',
         amount: Math.round(q.totalAmount * 100),
         merchant: p.merchant,
+        oauth: !!p.oauth,
         mode: p.mode,
       });
       try {
         const reference = p.rp
           ? (await p.rp.orders.create({ amount: row.amount, currency: 'INR', receipt: row.id })).id
           : 'sim_' + randomUUID();
+        if (p.oauth && !/^order_[A-Za-z0-9]+$/.test(reference)) throw fail(502, 'Invalid provider order');
         row.reference = reference;
         row.state = 'pending';
         await row.save();
@@ -289,11 +342,21 @@ export function payments(shop, seller) {
         throw fail(502, 'Payment provider unavailable');
       }
     }
-    if (row.snapshot.requestHash !== fingerprint || row.merchant !== p.merchant || row.mode !== p.mode)
+    if (row.snapshot.requestHash !== fingerprint || row.merchant !== p.merchant || row.mode !== p.mode || !!row.oauth !== !!p.oauth)
       throw fail(409, 'Checkout changed');
     if (row.state === 'successful')
       return res.json(receipt(found(await Order.findOne({ ...scope(req), _id: row.order }))));
     if (row.state !== 'pending' || row.expires <= new Date()) throw fail(409, 'Start a new payment');
     res.json({ intent: row.id, mode: p.mode, reference: row.reference, amount: row.amount, key: p.key });
   }));
+}
+
+// Even after a downgrade, an owner can still revoke access to their own account.
+export async function removePartner(req, res) {
+  await serial(req.store.id, async () => {
+    if (await Intent.exists({ ...scope(req), oauth: true, state: { $in: ['creating', 'pending', 'confirming'] },
+      expires: { $gt: new Date() } })) throw fail(409, 'Payments are in progress. Disable checkout and retry in 15 minutes.');
+    await disconnectPartner(req);
+  });
+  res.json({ ok: true });
 }

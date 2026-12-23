@@ -40,9 +40,10 @@ The additional collections store reviews, campaigns, wishlists, coupons, merchan
 
 ## Provider boundaries
 
-- Development uses a local payment simulator. Keep the two development flags off in every deployed environment. Customer payments stay in test mode. The optional writing and email integrations are disabled by default. See [platform operations](OPERATIONS.md) for settings and safeguards.
+- Development uses a local payment simulator. Keep the two development flags off in every deployed environment. Partner OAuth defaults to off. Use test mode for development and staging. The optional writing and email integrations are disabled by default. See [platform operations](OPERATIONS.md) for settings and safeguards.
 - Outside the simulator, optional sandbox subscriptions use the platform test credentials, webhook secret and a distinct `RAZOR_PREMIUM_PLAN_ID` for the ₹699 monthly plan. `POST /api/billing/subscribe/premium` accepts no plan or owner fields. An existing subscription must finish before changing tiers. The verified provider record controls access.
-- Customer test checkout uses independent merchant test credentials only. `STORE_TEST_MERCHANTS` is a server-only JSON map keyed by store ID. Each entry supplies the merchant account ID in `account`, sandbox `key`, `secret` and a distinct `webhook` secret. Leave this unset for simulation. The raw callback is `/api/merchant/:storeId/webhook`. Checkout methods, including UPI, depend on the merchant provider. No live transfers are enabled. Before live use, choose an approved merchant model such as [Razorpay Partner Auth](https://razorpay.com/docs/partners/aggregators/partner-auth/) or [Route](https://razorpay.com/docs/payments/route/), and address settlement, late captures, refunds and reconciliation.
+- [Premium seller checkout](RAZORPAY_PARTNER.md) uses an optional Razorpay Partner app. Each seller authorizes their own account and enables online checkout independently. Payment options, including UPI, depend on merchant eligibility.
+- Existing merchant test accounts still use the optional server-only `STORE_TEST_MERCHANTS` JSON map keyed by store ID. Each entry supplies `account`, sandbox `key`, `secret` and a separate `webhook` secret for `/api/merchant/:storeId/webhook`. Leave this unset for simulation.
 
 ## Manage billing plans
 

@@ -102,7 +102,9 @@ async function change(req, data, entry) {
         );
       if (await mongoose.models.StoreDomain.exists({ storeId: target }))
         throw fail(409, 'Disconnect the store domain before transferring ownership');
-      if (process.env.STORE_LIVE_MERCHANTS?.includes(target) || process.env.STORE_TEST_MERCHANTS?.includes(target))
+      if (process.env.STORE_LIVE_MERCHANTS?.includes(target) || process.env.STORE_TEST_MERCHANTS?.includes(target) ||
+          await mongoose.models.RazorpayMerchant.exists({ storeId: target }) ||
+          await mongoose.models.RazorpayAuthorization.exists({ storeId: target, expires: { $gt: new Date() } }))
         throw fail(409, 'Disconnect the existing merchant first');
       return applyChange(
         Store,

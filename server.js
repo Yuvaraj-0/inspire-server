@@ -77,7 +77,10 @@ app.use(cors((req, done) => {
   }).catch(() => done(fail(403, 'Store domain unavailable')));
 }));
 mountLocalImages(app);
-import {merchantHook} from './premium/payments.js';
+import {merchantHook,partnerHook,removePartner} from './premium/payments.js';
+import {partnerCallback,partnerStatus} from './premium/razorpayPartner.js';
+app.get('/api/merchant/razorpay/callback',partnerCallback);
+app.post('/api/merchant/razorpay/webhook',express.raw({type:'application/json'}),partnerHook);
 app.post('/api/merchant/:storeId/webhook',express.raw({type:'application/json'}),merchantHook);
 app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), billingWebhook);
 app.use(express.json());
@@ -106,6 +109,7 @@ app.use('/api/seller', protect, getMyStore, (req, res, next) => {
   next();
 });
 app.get('/api/seller/announcements',notices('sellers'));
+app.route('/api/seller/razorpay').get(partnerStatus).delete(removePartner);
 app.use('/api/seller/premium',seller);
 app.get('/api/seller/overview', sellerOverview);
 app.use('/api/seller/website', sellerWebsite);

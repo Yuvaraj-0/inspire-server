@@ -1,6 +1,7 @@
 import { randomBytes, createHash } from 'node:crypto';
 import mongoose from 'mongoose';
 import { checkOperations } from './operations.js';
+import { renewPartners } from '../premium/razorpayPartner.js';
 import User from '../models/User.js';
 import Store from '../models/Store.js';
 import Order from '../models/Order.js';
@@ -115,6 +116,7 @@ export function background() {
     try {
       if (['production', 'staging'].includes(process.env.NODE_ENV)) await checkOperations();
       await maintain();
+      await renewPartners();
     } catch {
       console.error('Background maintenance failed');
     } finally {

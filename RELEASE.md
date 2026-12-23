@@ -61,8 +61,8 @@ shop, analytics and paid checkout need an explicitly designated legacy store.
    plan code and price so the API can recover the previous request. If the request is still
    pending, wait two minutes before retrying. Automatic creation never uses live keys.
 4. Use sandbox subscriptions only on staging. Production startup rejects sandbox
-   keys. Keep live billing disabled pending approval. Customer payments remain
-   test-only. The Free, Basic and Premium limits are 10, 100 and 500 products.
+   keys. Keep live billing disabled pending approval. Use [Partner checkout](RAZORPAY_PARTNER.md) in test mode on staging.
+   Production seller checkout defaults to off. The Free, Basic and Premium limits are 10, 100 and 500 products.
    Expiry preserves the catalog and blocks new creation at the effective limit.
    Basic and Premium support WhatsApp handoff with a valid number and cart.
    Confirmed COD and verified online orders decrement tracked variant stock.

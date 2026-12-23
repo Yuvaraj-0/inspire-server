@@ -1,3 +1,5 @@
+import { partnerConfig } from './partner.js';
+
 export function whatsappConfigured(e) {
   return !!e.TWILIO_AUTH_TOKEN?.trim() && /^AC[a-f0-9]{32}$/i.test(e.TWILIO_ACCOUNT_SID) &&
     /^HX[a-f0-9]{32}$/i.test(e.TWILIO_CONTENT_SID) && /^\+[1-9]\d{7,14}$/.test(e.TWILIO_WHATSAPP_FROM);
@@ -5,6 +7,7 @@ export function whatsappConfigured(e) {
 
 // Applied when starting a hosted API. Test suites import app without starting a host.
 export function validateHost(e = process.env) {
+  partnerConfig(e);
   if (!['production', 'staging'].includes(e.NODE_ENV)) return;
   const required = [
     'MONGODB_URI',
@@ -57,7 +60,7 @@ export function validateHost(e = process.env) {
     reject('sandbox checkout');
   if (e.BILLING_MODE && !['off', 'live', 'sandbox'].includes(e.BILLING_MODE)) reject('BILLING_MODE');
   if (e.RAZOR_TEST_API_KEY && !e.RAZOR_TEST_API_KEY.startsWith('rzp_test_')) reject('RAZOR_TEST_API_KEY');
-  if (e.STORE_LIVE_MERCHANTS) reject('live customer checkout is disabled');
+  if (e.STORE_LIVE_MERCHANTS) reject('static live merchant keys are disabled');
   if (e.BILLING_MODE === 'live') {
     if (
       e.NODE_ENV !== 'production' ||
