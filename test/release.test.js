@@ -18,6 +18,8 @@ test('hosted settings reject mixed environments, mock providers and missing secr
     { PLATFORM_MFA_KEY: config.JWT_SECRET },
     { DEV_PLAN_SWITCHING: 'true' },
     { LOCAL_OWNER_PASSWORD_ONLY: 'true' },
+    { LOCAL_PREVIEW_LOGIN: 'true' },
+    { NODE_ENV: 'staging', LOCAL_PREVIEW_LOGIN: 'true' },
     { NODE_ENV: 'staging', LOCAL_OWNER_PASSWORD_ONLY: 'true' },
     { STAGING_OWNER_PASSWORD_ONLY: 'true', EXPECTED_DATABASE: 'inspire_staging' },
     { NODE_ENV: 'staging', STAGING_OWNER_PASSWORD_ONLY: 'true', EXPECTED_DATABASE: 'shop' },

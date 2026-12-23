@@ -82,7 +82,8 @@ export async function maintain() {
   const { StorePayment, Recovery } = mongoose.models;
   const expired = await StorePayment.find({ state: 'pending', expires: { $lte: new Date() } }).limit(100);
   for (const row of expired) {
-    const result = await StorePayment.updateOne({ _id: row.id, state: 'pending' }, { $set: { state: 'expired' } });
+    const result = await StorePayment.updateOne({ _id: row.id, state: 'pending' },
+      { $set: { state: 'expired' }, $unset: { 'snapshot.deliveryPin': 1 } });
     if (result.modifiedCount) await settleCoupon(row.storeId, row.snapshot.couponId, row.request, false);
   }
   for (const row of await StorePayment.find({

@@ -200,7 +200,9 @@ test('payment retry, failure, cancellation, pending, cross-buyer and duplicate c
   const { quoteId } = await api(root + '/checkout/quote', buyer, { items });
   for (const outcome of ['failed', 'cancelled', 'pending']) {
     const requestId = randomUUID();
-    const init = await api(p + '/payments', buyer, { requestId, items, delivery, quoteId, amount: 1 });
+    const deliveryPin = { consent: true, latitude: 13.09, longitude: 80.28, accuracy: 21 };
+    const init = await api(p + '/payments', buyer, { requestId, items, delivery: { ...delivery, deliveryPin }, quoteId, amount: 1 });
+    assert.equal(init.deliveryPin, undefined);
     assert.equal(init.mode, 'simulation');
     assert.equal(init.amount, 30000);
     const path = root + '/confirm-payment/' + init.intent;
@@ -211,7 +213,11 @@ test('payment retry, failure, cancellation, pending, cross-buyer and duplicate c
       const r = await Promise.all([confirm(), confirm()]);
       assert.equal(r[0].orderId, r[1].orderId);
       assert.equal((await confirm()).orderId, r[0].orderId);
+      assert.equal(r[0].deliveryPin, undefined);
+      const detail = await api('/api/seller/orders/' + r[0].orderId, owner);
+      assert.equal(detail.deliveryPin.latitude, deliveryPin.latitude);
     } else await api(path, buyer, { requestId, outcome: 'successful' }, 'POST', 409);
+    assert.equal((await mongoose.models.StorePayment.findById(init.intent)).snapshot.deliveryPin, undefined);
   }
   assert.equal(await Order.countDocuments({ storeId: store.id, paymentMethod: 'simulation' }), 1);
 });

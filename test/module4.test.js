@@ -71,6 +71,12 @@ test('COD ignores client prices and identity; concurrent retries return one conf
   const users = await User.countDocuments();
   const request = { ...payload([{...line(),price:1,name:'Fake'},line()]), storeId:b.store.id, userId:b.store.ownerId, totalAmount:2,status:'paid' };
   const url='/api/public/first/orders';
+  const pin={consent:true,latitude:13.09,longitude:80.28,accuracy:18};
+  request.delivery={...delivery,deliveryPin:pin};
+  for(const invalid of [{consent:false},{consent:undefined},{latitude:91},{longitude:-181},
+    {latitude:"12"},{accuracy:201},{accuracy:0},{url:"https://example.test"}]){
+    assert.equal((await api(url,{...request,delivery:{...delivery,deliveryPin:{...pin,...invalid}}})).status,400);
+  }
   const replies=await Promise.all([api(url,request),api(url,request)]);
   assert.deepEqual(replies.map(r=>r.status).sort(),[200,201]);
   const receipt=replies[0].data;
@@ -82,6 +88,13 @@ test('COD ignores client prices and identity; concurrent retries return one conf
   const mine=(await api('/api/seller/orders',undefined,a.token)).data;
   assert.equal(mine.length,1);
   const order=mine[0];
+  assert.doesNotMatch(JSON.stringify(mine),/deliveryPin|latitude|longitude/);
+  const detail=await api('/api/seller/orders/'+receipt.orderId,undefined,a.token);
+  const {consentedAt,...savedPin}=detail.data.deliveryPin;
+  assert.ok(Date.parse(consentedAt));
+  assert.deepEqual(savedPin,pin);
+  assert.equal((await api(url,{...request,delivery})).status,409);
+  assert.equal((await api(url,{...request,delivery:{...delivery,deliveryPin:{...pin,latitude:13}}})).status,409);
   assert.equal(order.status,'pending'); assert.equal(order.userId,null); assert.equal(order.paymentMethod,'cod');
   assert.equal(order.items.length,1); assert.equal(order.items[0].name,'Shirt'); assert.equal(order.items[0].price,124.75);
   assert.equal(order.items[0].lineAmount,249.5); assert.equal(order.address.phone1,delivery.phone);
@@ -148,6 +161,7 @@ test('checkout validates new guest fields, keeps old receipts replayable and bin
   assert.equal(order.customer.email,'Shipping@Example.test');
   const sellerView = await api('/api/seller/orders/'+receipt.orderId, undefined, a.token);
   assert.equal(sellerView.status,200);
+  assert.equal(sellerView.data.deliveryPin,undefined);
   assert.equal(sellerView.data.userId,buyer.id);
   assert.equal(sellerView.data.customer.email,'Shipping@Example.test');
   assert.doesNotMatch(JSON.stringify(sellerView.data), /buyer@example\.test/);

@@ -20,6 +20,19 @@ Keep this file between restarts so signed-in tabs keep working. The preview
 reads only upload and seller support settings from `.env`. Normal development
 and production startup continue to use their existing settings.
 
+The local preview opens without typing credentials. Start the Vite client
+with `VITE_BASE_URL=http://localhost:3001 npm run dev -- --host localhost` and
+open [the dashboard](http://localhost:8080/dashboard). Only use the preview
+on a trusted computer. Anyone with access to this local session can operate
+the preview store and local admin console. Keep both ports off public tunnels.
+
+An optional `LOCAL_PREVIEW_STORE_ID` in the ignored `.env.preview.local`
+selects a specific local seller store by MongoDB ID. Without it, the preview
+uses a dedicated test seller. Admin pages use a separate local operator.
+Preview sessions stay in tab memory. Signing out pauses access until you
+reopen the preview or reload the page. To test the usual sign-in flow, restart
+the API with `LOCAL_PREVIEW_LOGIN=false npm run preview:local` and reload.
+
 See the [Premium development guide](PREMIUM.md) for the test checkout, local providers and feature walkthrough.
 
 Set both `NODE_ENV=development` and `DEV_PLAN_SWITCHING=true` on the API

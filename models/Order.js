@@ -5,6 +5,17 @@ const orderSchema = new mongoose.Schema(
     storeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Store', index: true, required: true, immutable: true },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     checkoutType: { type: String, enum: ['guest', 'authenticated'] },
+    // Only the owning seller's individual order view explicitly selects this.
+    deliveryPin: {
+      type: new mongoose.Schema({
+        consent: { type: Boolean, required: true, validate: value => value === true },
+        latitude: { type: Number, required: true, min: -90, max: 90 },
+        longitude: { type: Number, required: true, min: -180, max: 180 },
+        accuracy: { type: Number, required: true, min: 0, max: 200 },
+        consentedAt: { type: Date, required: true },
+      }, { _id: false, strict: 'throw' }),
+      select: false, immutable: true,
+    },
     customer: {
       name: String,
       email: String,

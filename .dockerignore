@@ -22,6 +22,7 @@
 !scripts/platform-owner.mjs
 !scripts/migrate-multitenant.js
 scripts/local-preview.mjs
+scripts/preview-login.mjs
 scripts/rehearsal.mjs
 scripts/check-release.sh
 **/.env*

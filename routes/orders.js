@@ -44,15 +44,17 @@ export async function changeStatus(scope,status,actor) {
     return order;
 }
 
-export function orderRoutes() {
+export function orderRoutes({ sellerDetails = false } = {}) {
   const router = Router();
   router.get('/', async (req, res) => {
     res.json(await populateUser(Order.find({ storeId: req.store._id }).sort({ createdAt: -1 })));
   });
   router.get('/:id', async (req, res) => {
-    const order = await populateUser(Order.findOne({ _id: req.params.id, storeId: req.store._id }));
+    const query = Order.findOne({ _id: req.params.id, storeId: req.store._id });
+    if (sellerDetails) query.select('+deliveryPin');
+    const order = await populateUser(query);
     if (!order) throw fail(404, 'Order not found');
-    res.json(order);
+    res.set('Cache-Control', 'private, no-store').json(order);
   });
   router.put('/:id/status', async (req, res) => {
     const { status } = req.body || {};

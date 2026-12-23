@@ -44,6 +44,7 @@ export function validateHost(e = process.env) {
   }
   if (
     e.DEV_PLAN_SWITCHING === 'true' ||
+    e.LOCAL_PREVIEW_LOGIN === 'true' ||
     e.LOCAL_OWNER_PASSWORD_ONLY === 'true' ||
     e.FIXTURE_STATE ||
     (e.NODE_ENV === 'production' && /^(platform_test_|inspire_preview|release_|test$)/i.test(e.EXPECTED_DATABASE))

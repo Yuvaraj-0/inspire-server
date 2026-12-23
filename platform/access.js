@@ -127,7 +127,7 @@ export function secure(router) {
     res.set('Cache-Control', 'private, no-store');
     if (!privileges(req).length) return deny(req);
     req.passwordOnly = ownerPasswordMode(req);
-    if (req.passwordOnly) {
+    if (req.passwordOnly && !req.localPreview) {
       const maxAge = req.method === 'GET' ? 900 : 600;
       if (req.sessionClaims.authMethod !== 'password' ||
           !(req.sessionClaims.iat * 1000 > Date.now() - maxAge * 1000)) {
@@ -144,7 +144,7 @@ export function secure(router) {
   });
   router.get('/access', async (req, res) => {
     if (req.passwordOnly) {
-      await audit(req, 'password-login', 'success');
+      await audit(req, req.localPreview ? 'preview-login' : 'password-login', 'success');
       return res.json({ access: { ...grant(req), passwordOnly: true } });
     }
     const user = await User.findById(req.user.id).select('+platformFactor');

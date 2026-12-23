@@ -1,7 +1,6 @@
 import 'dotenv/config';
-import jwt from 'jsonwebtoken';
-
-const token = jwt.sign({ id: '654321' }, process.env.JWT_SECRET || 'dev-secret-change-me', { expiresIn: '1h' });
+const token = process.env.FIXTURE_ADMIN_TOKEN;
+if (!token) throw new Error('Supply a fixture admin token for this local diagnostic');
 
 async function run() {
   const res = await fetch('http://localhost:3001/categories', {
@@ -12,8 +11,6 @@ async function run() {
     },
     body: JSON.stringify({ name: 'test-category' })
   });
-  const text = await res.text();
   console.log('Status:', res.status);
-  console.log('Response:', text);
 }
 run();

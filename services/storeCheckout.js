@@ -23,22 +23,37 @@ export const delivery = z.object({
   deliveryInstructions: text(500).default(''),
 }).strict();
 
+// A one-order opt-in. Never extend the reusable address-book schema with GPS data.
+const orderDelivery = delivery.extend({
+  deliveryPin: z.object({
+    consent: z.literal(true),
+    latitude: z.number().finite().min(-90).max(90),
+    longitude: z.number().finite().min(-180).max(180),
+    accuracy: z.number().finite().positive().max(200),
+  }).strict().optional(),
+});
+
 const messages = {
   name: 'Enter your full name', phone: 'Enter a valid phone number', email: 'Enter a valid email address',
   address: 'Enter the delivery address', city: 'Enter your city', state: 'Enter your state',
   pincode: 'Enter a valid six-digit PIN code', phone2: 'Enter a valid alternative phone number',
   landmark: 'Enter a valid landmark', deliveryInstructions: 'Enter valid delivery instructions',
+  deliveryPin: 'Confirm a valid delivery pin or turn off location sharing.',
 };
 
 export function checkoutFields(input, lines, userId) {
-  const result = delivery.safeParse(input);
+  const result = orderDelivery.safeParse(input);
   if (!result.success) throw fail(400, messages[result.error.issues[0].path[0]] || 'Invalid delivery details');
   const { name, phone, email, address, city, state, pincode, phone2, landmark, deliveryInstructions } = result.data;
   const customer = { name, phone, email, normalizedEmail: email.toLowerCase() };
   const destination = { name, phone1: phone, address, city, state, pincode, phone2, landmark, deliveryInstructions };
+  const pin = result.data.deliveryPin;
+  const fingerprint = [destination, customer.normalizedEmail, lines, userId];
+  if (pin) fingerprint.push(pin);
   return {
     customer, address: destination, userId, checkoutType: userId ? 'authenticated' : 'guest',
-    requestHash: digest([destination, customer.normalizedEmail, lines, userId]),
+    ...(pin && { deliveryPin: { ...pin, consentedAt: new Date() } }),
+    requestHash: digest(fingerprint),
   };
 }
 

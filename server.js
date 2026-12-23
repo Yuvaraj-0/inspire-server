@@ -81,6 +81,10 @@ import {merchantHook} from './premium/payments.js';
 app.post('/api/merchant/:storeId/webhook',express.raw({type:'application/json'}),merchantHook);
 app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), billingWebhook);
 app.use(express.json());
+if (process.env.NODE_ENV === 'development' && process.env.LOCAL_PREVIEW_LOGIN === 'true') {
+  const { installPreviewLogin } = await import('./scripts/preview-login.mjs');
+  installPreviewLogin(app);
+}
 app.use('/api/super-admin',platform);
 app.use(maintenance);
 
@@ -108,7 +112,7 @@ app.use('/api/seller/website', sellerWebsite);
 app.use('/api/seller/support', sellerSupport(deliverMessage));
 app.use('/api/seller/categories', sellerCategories);
 app.use('/api/seller/products', productRoutes());
-app.use('/api/seller/orders', orderRoutes());
+app.use('/api/seller/orders', orderRoutes({ sellerDetails: true }));
 app.use('/api/seller', (req, res) => res.status(404).json({ error: 'Seller route not found' }));
 app.use('/products', legacyProducts);
 app.use('/categories', categoryRoutes);

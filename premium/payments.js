@@ -118,7 +118,7 @@ async function finalize(row, payment) {
   if (order.paymentMethod !== row.mode) throw fail(409, 'Checkout already completed');
   const result = await Intent.updateOne(
     { ...intent, payment, $or: [{ state: 'confirming' }, { state: 'successful', order: order.id }] },
-    { $set: { state: 'successful', order: order.id } },
+    { $set: { state: 'successful', order: order.id }, $unset: { 'snapshot.deliveryPin': 1 } },
   );
   if (!result.matchedCount) throw fail(409, 'Payment no longer pending');
   await completed(row.storeId, row.buyer, order);
@@ -213,7 +213,7 @@ confirmations.post('/:id', limit, optionalAuth, async (req, res) => {
     if (body.outcome !== 'pending') {
       const changed = await Intent.updateOne(
         { ...scope(req), _id: row.id, state: 'pending' },
-        { $set: { state: body.outcome } },
+        { $set: { state: body.outcome }, $unset: { 'snapshot.deliveryPin': 1 } },
       );
       if (changed.modifiedCount) await settleCoupon(row.storeId, row.snapshot.couponId, row.request, false);
     }
@@ -283,6 +283,7 @@ export function payments(shop, seller) {
         await row.save();
       } catch {
         row.state = 'failed';
+        row.set('snapshot.deliveryPin', undefined);
         await row.save();
         await settleCoupon(row.storeId, q.couponId, request, false);
         throw fail(502, 'Payment provider unavailable');

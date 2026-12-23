@@ -17,6 +17,10 @@ export async function protect(req, res, next) {
   try {
     decoded = jwt.verify(header.split(' ')[1], JWT_SECRET,{algorithms:['HS256']});
     if (!decoded.id || decoded.aud) throw new Error();
+    if (decoded.authMethod === 'local-preview') {
+      if (!req.app.locals.previewRequest?.(req)) throw new Error();
+      req.localPreview = true;
+    }
   } catch {
     return res.status(401).json({ error: 'Invalid token' });
   }
