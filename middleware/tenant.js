@@ -56,7 +56,7 @@ export async function planFor(userId, knownCatalog) {
 
 export async function checkProductLimit(req, res, next) {
   const { limit } = await planFor(req.store.ownerId);
-  if (await Product.countDocuments({ storeId: req.store._id }) >= limit) throw fail(402, 'Product limit reached');
+  if (limit !== null && await Product.countDocuments({ storeId: req.store._id }) >= limit) throw fail(402, 'Product limit reached');
   req.productLimit = limit;
   next();
 }
@@ -64,6 +64,9 @@ export async function checkProductLimit(req, res, next) {
 // Each available slot has a unique index within its store. Competing inserts retry.
 export async function insertProduct(fields, limit) {
   await Product.init();
+  // Unlimited products need no numbered slot. Finite plans still count every row after a downgrade.
+  if (limit === null) return Product.create(fields);
+  if (!Number.isSafeInteger(limit) || limit < 1) throw fail(402, 'Product limit unavailable');
   for (;;) {
     const products = await Product.find({ storeId: fields.storeId }).select('_id +slot').lean();
     if (products.length >= limit) throw fail(402, 'Product limit reached');

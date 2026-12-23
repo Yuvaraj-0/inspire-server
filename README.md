@@ -70,8 +70,10 @@ Premium test checkout is optional and requires a separate verified test plan.
 
 `GET /api/billing/me` returns the plan choices and current permissions.
 `config/plans.js` sets the product limits for Free (10), Basic (100) and
-Premium (500) and the displayed monthly prices. Basic and Premium include
-WhatsApp ordering. Downgrading preserves products and blocks new additions
+Premium (unlimited, represented by null) and the displayed monthly prices.
+All plans include manual courier tracking and WhatsApp ordering when the seller
+has configured a valid number. Customers confirm a COD order before optionally
+sharing a message. The seller records shipment and delivery manually. Downgrading preserves products and blocks new additions
 until the store falls below its limit.
 
 ## Storefront style and publishing

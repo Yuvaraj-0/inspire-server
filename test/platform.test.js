@@ -233,7 +233,7 @@ test('only the owner can assign store access and restore automatic billing witho
   await change('other', {}, 400);
   await api('/api/store/me', login, { manualPlan: 'premium' }, 400, 'PUT');
   assert.equal((await api('/api/billing/me', login)).plan, 'basic');
-  for (const [plan, limit] of [['premium', 500], ['basic', 100], ['free', 10]]) {
+  for (const [plan, limit] of [['premium', null], ['basic', 100], ['free', 10]]) {
     await change(plan);
     const state = await api('/api/billing/me', login);
     assert.equal(state.plan, plan);

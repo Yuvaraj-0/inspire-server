@@ -41,16 +41,23 @@ const messages = {
   deliveryPin: 'Confirm a valid delivery pin or turn off location sharing.',
 };
 
-export function checkoutFields(input, lines, userId) {
-  const result = orderDelivery.safeParse(input);
+const whatsappDelivery = orderDelivery.extend({
+  email: z.union([z.literal(''), delivery.shape.email]).default(''),
+  phone2: phone,
+});
+
+export function checkoutFields(input, lines, userId, viaWhatsApp = false) {
+  const result = (viaWhatsApp ? whatsappDelivery : orderDelivery).safeParse(input);
   if (!result.success) throw fail(400, messages[result.error.issues[0].path[0]] || 'Invalid delivery details');
   const { name, phone, email, address, city, state, pincode, phone2, landmark, deliveryInstructions } = result.data;
-  const customer = { name, phone, email, normalizedEmail: email.toLowerCase() };
+  const customer = { name, phone, ...(email && { email, normalizedEmail: email.toLowerCase() }) };
   const destination = { name, phone1: phone, address, city, state, pincode, phone2, landmark, deliveryInstructions };
   const pin = result.data.deliveryPin;
   const fingerprint = [destination, customer.normalizedEmail, lines, userId];
   if (pin) fingerprint.push(pin);
+  if (viaWhatsApp) fingerprint.push('whatsapp');
   return {
+    ...(viaWhatsApp && { viaWhatsApp: true }),
     customer, address: destination, userId, checkoutType: userId ? 'authenticated' : 'guest',
     ...(pin && { deliveryPin: { ...pin, consentedAt: new Date() } }),
     requestHash: digest(fingerprint),

@@ -13,7 +13,7 @@ const schema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9-]{1,39}$/),
   name: z.string().trim().min(2).max(40).regex(/^[\p{L}\p{N}][\p{L}\p{N} &+.-]*$/u),
   tier: z.enum(['free', 'basic', 'premium']),
-  productLimit: z.number().int().min(1).max(100000),
+  productLimit: z.number().int().min(1).max(100000).nullable(),
   price: z.number().int().min(0).max(1000000),
   listed: z.boolean(),
   providerId: z.string().trim().regex(/^(?:plan_[A-Za-z0-9_-]{1,80})?$/).optional(),
@@ -35,6 +35,8 @@ export async function savePlan(req, res) {
   if (!input.success) throw fail(400, 'Check the plan name, code, price, product limit, provider ID and reason');
   const { create, revision, reason, ...item } = input.data;
   const { id, price, tier, name, providerId } = item;
+  if (id === 'premium') item.productLimit = null;
+  else if (item.productLimit === null) throw fail(400, 'Supply a product limit for this plan');
   const list = await catalog();
   const previous = list.items.find(p => p.id === id);
   if (list.revision !== revision || create === !!previous)
@@ -57,7 +59,7 @@ export async function savePlan(req, res) {
     item.providerId = previous.providerId;
     item.providerMode = previous.providerMode;
   }
-  const describe = p => p ? [p.name, p.tier, '₹' + p.price, p.productLimit + ' products',
+  const describe = p => p ? [p.name, p.tier, '₹' + p.price, p.productLimit === null ? 'Unlimited products' : p.productLimit + ' products',
     p.listed ? 'listed' : 'hidden', p.providerId || 'default'].join(' · ') : 'new';
   const log = { target: id, reason, change: describe(previous) + ' → ' + describe(item) };
   const action = create ? 'create-plan' : 'edit-plan';

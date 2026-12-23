@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { randomBytes } from 'node:crypto';
 import Product from '../models/Product.js';
 import Order from '../models/Order.js';
 import { fail } from '../middleware/tenant.js';
@@ -63,7 +64,7 @@ export async function persistOrder(fields, couponId, claim) {
     : { _id: fields._id, storeId: fields.storeId };
   const run = () =>
     atomic(async (undo) => {
-      const previous = await Order.findOne(key).select('+requestHash');
+      const previous = await Order.findOne(key).select('+requestHash +guestTrackingKey');
       if (previous) {
         if (
           previous.paymentMethod !== fields.paymentMethod ||
@@ -77,6 +78,7 @@ export async function persistOrder(fields, couponId, claim) {
       for (const item of fields.items) await move(fields.storeId, item, -1, undo);
       const order = await new Order({
         ...fields,
+        ...(fields.checkoutType === 'guest' && !fields.userId && { guestTrackingKey: randomBytes(24).toString('hex') }),
         stockApplied: true,
         couponId,
         couponClaim: couponId ? claim : undefined,

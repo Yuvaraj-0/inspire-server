@@ -96,18 +96,34 @@ router.post('/:slug/checkout/quote', optionalAuth, async (req, res) => {
   res.set('Cache-Control', 'no-store').json(await priced(req,lines));
 });
 
+// A guest receipt grants access only to shipment updates. Never accept an order number alone.
+router.post('/:slug/orders/:id/tracking', async (req, res) => {
+  const key = req.body?.key;
+  if (!/^[a-f0-9]{24}$/.test(req.params.id) || typeof key !== 'string' || !/^[a-f0-9]{48}$/.test(key))
+    throw fail(404, 'Tracking unavailable');
+  const order = await Order.findOne({
+    _id: req.params.id, storeId: req.store._id, checkoutType: 'guest', userId: null, guestTrackingKey: key,
+  }).select('status shipping statusHistory.status statusHistory.changedAt createdAt updatedAt').lean();
+  if (!order) throw fail(404, 'Tracking unavailable');
+  const { status, shipping, statusHistory, createdAt, updatedAt } = order;
+  res.set('Cache-Control', 'private, no-store').json({ status, shipping, history: statusHistory, createdAt, updatedAt });
+});
+
 router.post('/:slug/orders', optionalAuth, async (req, res) => serial(req.store.id,async()=>{
   const { requestId, items, delivery, quoteId } = req.body || {};
   if (typeof requestId !== 'string' || !/^[a-z0-9_-]{16,100}$/i.test(requestId)) throw fail(400, 'Invalid checkout request ID');
   const lines = combineLines(items);
+  const viaWhatsApp = req.body.viaWhatsApp === true;
+  const number = viaWhatsApp && await whatsappDestination(req.store);
   const key = { storeId: req.store._id, checkoutRequestId: requestId };
-  const findExisting = () => Order.findOne(key).select('items discount paymentMethod totalAmount status +requestHash');
+  const findExisting = () => Order.findOne(key).select('items discount paymentMethod totalAmount status +requestHash +guestTrackingKey');
   await Order.init();
   let order = await findExisting();
   if(order&&order.paymentMethod!=='cod')throw fail(409,'Payment already confirmed');
   let created = false;
-  if (!order || !matchesLegacyRequest(delivery, lines, order.requestHash)) {
-    const fields = checkoutFields(delivery, lines, req.user?._id ?? null);
+  if (!order && viaWhatsApp && !number) throw fail(403, 'WhatsApp ordering is unavailable. Use regular checkout instead.');
+  if (viaWhatsApp || !order || !matchesLegacyRequest(delivery, lines, order.requestHash)) {
+    const fields = checkoutFields(delivery, lines, req.user?._id ?? null, viaWhatsApp);
     if(req.body.coupon)fields.requestHash=hash([fields.requestHash,req.body.coupon])
     if (!order) {
       const claim=hash(['cod',requestId,fields.requestHash])
@@ -135,6 +151,8 @@ router.post('/:slug/orders', optionalAuth, async (req, res) => serial(req.store.
     orderId: order.id, discount:order.discount, totalAmount: order.totalAmount, paymentMethod: 'cod',
     ...(quoteId !== undefined && {
       status: order.status,
+      ...(number && { whatsappNumber: number }),
+      ...(order.guestTrackingKey && { guestTrackingKey: order.guestTrackingKey }),
       // A retried checkout must show the purchased prices, even after a catalog change.
       items: order.items.map(({ productId, color, size, quantity, name, image, price, lineAmount }) =>
         ({ productId, color, size, quantity, name, image, price, lineAmount })),

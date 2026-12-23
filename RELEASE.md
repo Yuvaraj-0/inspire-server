@@ -62,9 +62,9 @@ shop, analytics and paid checkout need an explicitly designated legacy store.
    pending, wait two minutes before retrying. Automatic creation never uses live keys.
 4. Use sandbox subscriptions only on staging. Production startup rejects sandbox
    keys. Keep live billing disabled pending approval. Use [Partner checkout](RAZORPAY_PARTNER.md) in test mode on staging.
-   Production seller checkout defaults to off. The Free, Basic and Premium limits are 10, 100 and 500 products.
+   Production seller checkout defaults to off. The built-in Free and Basic plans allow 10 and 100 products. Premium has no product or customer account limit.
    Expiry preserves the catalog and blocks new creation at the effective limit.
-   Basic and Premium support WhatsApp handoff with a valid number and cart.
+   All plans support manual courier updates and WhatsApp checkout with a valid store number. Confirming the order reserves stock even if the buyer closes WhatsApp.
    Confirmed COD and verified online orders decrement tracked variant stock.
    Cancellation restores applied stock once. See [the inventory policy](OPERATIONS.md).
 

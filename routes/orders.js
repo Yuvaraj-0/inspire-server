@@ -21,10 +21,13 @@ const shippingFields = z.object({
 
 const stages = ['pending','paid','processing','shipped','out_for_delivery','delivered','cancelled'];
 
-export async function changeStatus(scope,status,actor) {
+export async function changeStatus(scope,status,actor,shipment) {
     if(!stages.includes(status))throw fail(400,'Choose a valid status');
     const current = await populateUser(Order.findOne(scope));
     if (!current) throw fail(404,'Order not found');
+    if (shipment && !['pending','paid','processing'].includes(current.status)) {
+      throw fail(409,'This order has already shipped or closed. Refresh before continuing.');
+    }
     if (current.status === status) return current;
     // Keep forward skips for sellers that dispatch directly. Payment is verified separately.
     if (status === 'paid' || ['cancelled','delivered'].includes(current.status)
@@ -34,7 +37,10 @@ export async function changeStatus(scope,status,actor) {
     const changedAt = new Date();
     const fields = { status };
     if (current.status === 'paid') fields.paymentStatus = 'paid';
-    if (status === 'shipped') fields['shipping.shippedAt'] = changedAt;
+    if (status === 'shipped') {
+      fields['shipping.shippedAt'] = changedAt;
+      for (const [key,value] of Object.entries(shipment || {})) fields['shipping.'+key] = value;
+    }
     if (status === 'delivered') fields['shipping.deliveredAt'] = changedAt;
     if(status==='cancelled')return cancelOrder({...scope,status:current.status},{$set:fields,$push:{statusHistory:{status,changedAt,changedBy:actor}}});
     const order = await populateUser(Order.findOneAndUpdate({ ...scope, status: current.status }, {
@@ -63,6 +69,15 @@ export function orderRoutes({ sellerDetails = false } = {}) {
     }
     const scope = { _id: req.params.id, storeId: req.store._id };
     res.json(await changeStatus(scope,status,req.user._id));
+  });
+  // The dispatch action writes tracking details and the status event in one conditional update.
+  if (sellerDetails) router.put('/:id/ship', async (req,res) => {
+    const shipment = shippingFields.safeParse(req.body);
+    if (!shipment.success) throw fail(400,'Check shipment details and use a valid HTTPS tracking URL');
+    if (!shipment.data.courierName || !shipment.data.trackingNumber)
+      throw fail(400,'Enter the courier name and tracking number on your receipt.');
+    const scope = { _id: req.params.id, storeId: req.store._id };
+    res.json(await changeStatus(scope, 'shipped', req.user._id, shipment.data));
   });
   router.put('/:id/shipping', async (req,res) => {
     const result = shippingFields.safeParse(req.body);

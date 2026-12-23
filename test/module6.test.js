@@ -66,7 +66,7 @@ test('checkout is seller-bound, handles concurrency, and only verified lifecycle
   assert.equal((await call(billing+'/subscribe',a,{userId:b.user.id,plan:'basic'})).status,400);
   assert.equal((await state(a)).productCount,10);
   assert.equal((await add()).status,402);
-  assert.equal((await call(wa,null,lines)).status,403);
+  assert.equal((await call(wa,null,lines)).status,200);
   const concurrent=await Promise.all([create(),create(),create()]);
   assert.ok(concurrent.some(r=>r.status===200));assert.ok(concurrent.every(r=>[200,409].includes(r.status)));
   const id=(await create()).data.subscriptionId;assert.equal(remote.size,1);assert.ok(id);
@@ -99,7 +99,7 @@ test('checkout is seller-bound, handles concurrency, and only verified lifecycle
   entity.status='halted';assert.equal(await webhook(eventFor(id,'halted')),200);
   assert.equal((await state(a)).plan,'free');assert.equal((await add()).status,402);assert.equal((await state(a)).productCount,100);
   entity.status='active';entity.current_end=future-172800;assert.equal(await webhook(eventFor(id,'activated')),200);
-  assert.equal((await state(a)).plan,'free');assert.equal((await call(wa,null,lines)).status,403);
+  assert.equal((await state(a)).plan,'free');assert.equal((await call(wa,null,lines)).status,200);
   entity.status='cancelled';assert.equal(await webhook(eventFor(id,'cancelled')),200);assert.equal(await webhook(activation),200);
   assert.equal((await state(a)).status,'cancelled');
   const replacement=(await create()).data.subscriptionId;assert.notEqual(replacement,id);
@@ -148,19 +148,24 @@ test('local plan switching is store-scoped and independent of subscriptions and 
     assert.equal((await testSwitch('free')).status, 200);
     assert.equal((await call(billing + '/me', owner)).data.productCount, 11);
     assert.equal((await call('/api/seller/products', owner, product)).status, 402);
-    assert.equal((await call('/api/public/preview/whatsapp')).data.eligible, false);
+    assert.equal((await call('/api/public/preview/whatsapp')).data.eligible, true);
     assert.equal(remote.size, providerCount);
     assert.equal(await Subscription.countDocuments({ userId: owner.user.id }), 0);
     assert.equal((await testSwitch('premium')).status,200);
+    // A previously saved numeric Premium limit must not reappear after an upgrade.
+    const { BillingCatalog, catalog } = await import('../models/BillingCatalog.js');
+    const initial = await catalog();
+    await BillingCatalog.create({ _id: 'monthly', revision: 1, items: initial.items.map(item =>
+      item.id === 'premium' ? { ...item, productLimit: 500 } : item) });
     const preview=(await call(billing+'/me',owner)).data;
     assert.equal(preview.developmentSwitching,true);
     assert.equal(preview.plan,'premium');
-    assert.equal(preview.limit,500);
+    assert.equal(preview.limit,null);
     assert.equal(preview.features.whatsappOrdering,true);
     assert.deepEqual(preview.plans.map(p=>[p.id,p.price,p.productLimit]),[
-      ['free',0,10],['basic',299,100],['premium',699,500],
+      ['free',0,10],['basic',299,100],['premium',699,null],
     ]);
-    assert.equal((await call('/api/seller/overview',owner)).data.limit,500);
+    assert.equal((await call('/api/seller/overview',owner)).data.limit,null);
     assert.equal((await call(billing+'/me',b)).data.plan,'free');
     assert.equal((await call(billing+'/subscribe',owner,{})).status,409);
     const site='/api/seller/website';
@@ -174,29 +179,29 @@ test('local plan switching is store-scoped and independent of subscriptions and 
     assert.equal((await call(publicSite)).data.template.id,'prism');
     await Product.insertMany(Array.from({length:488},()=>({...product,storeId:owner.store.id})));
     const create=()=>call('/api/seller/products',owner,product);
-    assert.deepEqual((await Promise.all([create(),create()])).map(r=>r.status).sort(),[201,402]);
+    assert.deepEqual((await Promise.all([create(),create()])).map(r=>r.status).sort(),[201,201]);
     const first=await Product.findOne({storeId:owner.store.id});
     const cart={items:[{productId:first.id,quantity:1}]};
     assert.equal((await call(wa,null,cart)).status,200);
     for(const lower of ['basic','free']){
       assert.equal((await testSwitch(lower)).status,200);
       assert.equal((await create()).status,402);
-      assert.equal((await call(billing+'/me',owner)).data.productCount,500);
+      assert.equal((await call(billing+'/me',owner)).data.productCount,501);
     }
     const item = '/api/seller/products/' + first.id;
     const edit = await call(item, owner, { ...product, name: 'Edited above quota' }, 'PUT');
     assert.equal(edit.status, 200);
     assert.equal((await call(item, owner)).data.name, 'Edited above quota');
-    assert.equal((await call(wa,null,cart)).status,403);
+    assert.equal((await call(wa,null,cart)).status,200);
     assert.equal((await call(publicSite)).data.template.id,'orbit');
     assert.equal((await call(item, owner, undefined, 'DELETE')).status, 200);
-    assert.equal((await call(billing + '/me', owner)).data.productCount, 499);
+    assert.equal((await call(billing + '/me', owner)).data.productCount, 500);
     assert.equal((await create()).status, 402);
     assert.equal((await call(site+'/publish',owner,{revision:1,draft:{template:'eclipse'}})).status,402);
     assert.equal((await testSwitch('premium')).status,200);
     assert.equal((await call(publicSite)).data.template.id,'prism');
     assert.equal((await create()).status, 201);
-    assert.equal((await create()).status, 402);
+    assert.equal((await create()).status, 201);
     assert.equal(await Subscription.countDocuments({userId:owner.user.id}),0);
     assert.equal(remote.size,providerCount);
     for (const [environment, flag] of [['production','true'], ['development','false']]) {
@@ -206,7 +211,8 @@ test('local plan switching is store-scoped and independent of subscriptions and 
       assert.equal((await testSwitch('premium')).status,404);
       assert.equal((await call(billing+'/me',owner)).data.developmentSwitching,false);
       assert.equal((await call(billing+'/me',owner)).data.plan,'free');
-      assert.equal((await call(wa,null,cart)).status,403);
+      assert.equal((await call(wa)).data.eligible,true);
+      assert.equal((await call(wa,null,cart)).status,404); // Product was deleted above.
       assert.equal((await call(publicSite)).data.template.id,'orbit');
       assert.equal((await call(billing + '/me', owner)).data.status, 'inactive');
       assert.equal((await call('/api/seller/products', owner, product)).status, 402);

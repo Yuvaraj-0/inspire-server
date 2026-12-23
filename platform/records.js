@@ -150,7 +150,7 @@ export async function listing(req, res) {
           r.automaticPlan = effective.automaticPlan;
           r.automaticStatus = effective.automaticStatus;
         }
-        r.usage = products + ' / ' + effective.limit;
+        r.usage = products + ' / ' + (effective.limit ?? 'Unlimited');
         r.orders = orders;
         r.domain = domain?.host || null;
         delete r.isActive;

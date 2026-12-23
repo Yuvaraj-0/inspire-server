@@ -20,7 +20,9 @@ export async function catalog() {
   const doc = await BillingCatalog.findById('monthly').lean();
   const rows = doc?.items ?? Object.values(plans).map(({ id, name, price, productLimit }) =>
     ({ id, name, tier: id, price, productLimit, listed: true }));
-  return { revision: doc?.revision ?? 0, items: rows };
+  // Older catalogs store a numeric Premium quota. Preserve custom offers and prices.
+  return { revision: doc?.revision ?? 0, items: rows.map(row =>
+    row.id === 'premium' ? { ...row, productLimit: null } : row) };
 }
 
 export function providerFor(item, mode) {

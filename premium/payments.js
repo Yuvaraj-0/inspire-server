@@ -85,6 +85,7 @@ function verify(secret, message, signature) {
 function receipt(order) {
   return {
     orderId: order.id,
+    ...(order.guestTrackingKey && { guestTrackingKey: order.guestTrackingKey }),
     totalAmount: order.totalAmount,
     items: order.items,
     discount: order.discount,
@@ -95,7 +96,7 @@ function receipt(order) {
 async function finalize(row, payment) {
   const key = { storeId: row.storeId, checkoutRequestId: row.request };
   const intent = { _id: row.id, storeId: row.storeId };
-  let order = await Order.findOne(key);
+  let order = await Order.findOne(key).select('+guestTrackingKey');
   if (!order) {
     if (row.expires <= new Date()) throw fail(409, 'Payment window expired. Please contact the store.');
     const reserved = await Intent.findOneAndUpdate(
@@ -105,7 +106,7 @@ async function finalize(row, payment) {
     if (!reserved) {
       // A concurrent confirmation or webhook may have finished since the order lookup.
       const done = await Intent.findOne({ ...intent, state: 'successful', payment }).select('order');
-      const saved = done?.order && await Order.findOne({ ...key, _id: done.order, paymentMethod: row.mode });
+      const saved = done?.order && await Order.findOne({ ...key, _id: done.order, paymentMethod: row.mode }).select('+guestTrackingKey');
       if (!saved) throw fail(409, 'Payment no longer pending');
       return receipt(saved);
     }
@@ -122,7 +123,7 @@ async function finalize(row, payment) {
       },couponId,row.request)));
     } catch (e) {
       if (e.code !== 11000) throw e;
-      order = await Order.findOne(key);
+      order = await Order.findOne(key).select('+guestTrackingKey');
       if (!order) throw fail(409, 'First purchase discount already used');
     }
   }
@@ -345,7 +346,7 @@ export function payments(shop, seller) {
     if (row.snapshot.requestHash !== fingerprint || row.merchant !== p.merchant || row.mode !== p.mode || !!row.oauth !== !!p.oauth)
       throw fail(409, 'Checkout changed');
     if (row.state === 'successful')
-      return res.json(receipt(found(await Order.findOne({ ...scope(req), _id: row.order }))));
+      return res.json(receipt(found(await Order.findOne({ ...scope(req), _id: row.order }).select("+guestTrackingKey"))));
     if (row.state !== 'pending' || row.expires <= new Date()) throw fail(409, 'Start a new payment');
     res.json({ intent: row.id, mode: p.mode, reference: row.reference, amount: row.amount, key: p.key });
   }));
