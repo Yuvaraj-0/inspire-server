@@ -10,6 +10,7 @@ import { preferences } from '../premium/core.js';
 import { incident } from '../platform/ledger.js';
 import { completed, recoveryEnabled, reminderText } from '../premium/customers.js';
 import { processBroadcasts } from '../premium/broadcasts.js';
+import { verifyPendingDomains } from '../premium/identity.js';
 import { settleCoupon } from '../premium/coupons.js';
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 export async function optOut(code) {
@@ -104,6 +105,7 @@ export async function maintain() {
       await sendReminder(row);
   }
   await processBroadcasts();
+  await verifyPendingDomains();
 }
 export function background() {
   let running = false;

@@ -32,6 +32,18 @@ export async function attach(host) {
 export async function detach(host) {
   await provider(domainPath(host), 'DELETE', undefined, true);
 }
+// Vercel can recommend project-specific records before the host is attached.
+// This is read-only. Attachment always waits until our own TXT proof is live.
+export async function domainTargets(host) {
+  const config = await provider('/v6/domains/' + encodeURIComponent(host) + '/config');
+  const best = values => values?.find(v => Number(v.rank) === 1)?.value ?? values?.[0]?.value;
+  const addresses = best(config.recommendedIPv4);
+  return {
+    ready: config.misconfigured === false,
+    addresses: Array.isArray(addresses) ? addresses : [],
+    cname: best(config.recommendedCNAME),
+  };
+}
 export async function inspectDomain(host) {
   let info = await provider(domainPath(host));
   if (info.name !== host || info.redirect) throw fail(409, 'Ask support to check domain routing.');
@@ -39,15 +51,12 @@ export async function inspectDomain(host) {
     try { info = await provider(domainPath(host) + '/verify', 'POST'); }
     catch (err) { if (!info.verification?.length) throw err; }
   }
-  const config = await provider('/v6/domains/' + encodeURIComponent(host) + '/config');
-  const best = values => values?.find(v => v.rank === 1)?.value ?? values?.[0]?.value;
-  const addresses = best(config.recommendedIPv4);
+  const { ready, addresses, cname } = await domainTargets(host);
   return {
-    routed: info.name === host && info.verified === true && config.misconfigured === false,
+    routed: info.name === host && info.verified === true && ready,
     dns: {
       verification: (info.verification || []).filter(v => v.type === 'TXT').map(v => ({ name: v.domain, value: v.value })),
-      addresses: Array.isArray(addresses) ? addresses : [],
-      cname: best(config.recommendedCNAME),
+      addresses, cname,
     },
   };
 }

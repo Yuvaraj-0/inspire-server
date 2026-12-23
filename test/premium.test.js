@@ -321,6 +321,116 @@ test('a late confirmation returns the winning receipt and commits the coupon onc
   await api('/api/public/amber/confirm-payment/' + init.intent, buyer, { requestId, outcome: 'successful' }, 'POST', 404);
 });
 
+test('hosted domain approval is scoped, validates real DNS independently and respects renewal and cancellation', async t => {
+  const { verifyPendingDomains } = await import('../premium/identity.js');
+  const Domain = mongoose.models.StoreDomain;
+  const config = { STOREFRONT_VERCEL_TOKEN: randomUUID(), STOREFRONT_VERCEL_PROJECT: 'prj_dns',
+    PLATFORM_DOMAINS: 'platform.in', DODOMAIN_SECRET_KEY: '' };
+  const originalEnv = { ...process.env };
+  Object.assign(process.env, config);
+  t.after(() => {
+    for (const key of Object.keys(config)) {
+      if (originalEnv[key] === undefined) delete process.env[key]; else process.env[key] = originalEnv[key];
+    }
+  });
+  const path = s + '/domain', start = path + '/connect';
+  async function seller(slug, manualPlan = 'premium') {
+    const account = await User.create({ email: slug + '@example.test' });
+    await Store.create({ slug, name: slug, ownerId: account.id, manualPlan });
+    return account;
+  }
+  const alice = await seller('nectar'), bob = await seller('bloom'), carol = await seller('tulip');
+  const host = 'shop.nectar.co.in', lookup = '/api/domains/resolve/' + host;
+  const original = globalThis.fetch;
+  let records, txt = '', attached = 0, ready = false, provider = 'ok';
+  const connectUrl = 'https://app.dodomain.io/connect/dd_sess_fixture';
+  t.mock.method(dns, 'resolveTxt', async name => {
+    assert.equal(name, '_dodomain-challenge.' + host);
+    return [[txt]];
+  });
+  t.mock.method(globalThis, 'fetch', async (dest, options) => {
+    const u = new URL(dest);
+    if (u.origin === url) return original(dest, options);
+    if (u.href === 'https://app.dodomain.io/api/v1/sessions') {
+      assert.equal(options.method, 'POST');
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.headers.Authorization, 'Bearer ' + process.env.DODOMAIN_SECRET_KEY);
+      records = JSON.parse(options.body);
+      if (provider === 'limit') return Response.json({ private: 'secret' }, { status: 429 });
+      return Response.json({ connectUrl: provider === 'ok' ? connectUrl : 'https://untrusted.example/connect/dd_sess_bad' });
+    }
+    assert.equal(u.origin, 'https://api.vercel.com');
+    if (u.pathname.endsWith('/config')) {
+      assert.equal(u.searchParams.get('projectIdOrName'), 'prj_dns');
+      return Response.json({ misconfigured: !ready, recommendedCNAME: [{rank:1,value:'target.vercel-dns.com.'}],
+        recommendedIPv4: [{rank:2,value:['192.0.2.2']},{rank:1,value:['192.0.2.1']}] });
+    }
+    if (options.method === 'POST') {
+      assert.deepEqual(JSON.parse(options.body), {name:host});
+      attached++;
+    }
+    return Response.json({ name: host, verified: true });
+  });
+  assert.equal((await api(path, alice)).automaticSetup, false);
+  await api(start, carol, {host}, 'POST', 503);
+  process.env.DODOMAIN_SECRET_KEY = 'dd_sk_' + randomUUID();
+  await api(start, null, {host}, 'POST', 401);
+  await api(start, await seller('lily', 'basic'), {host}, 'POST', 403);
+  await api(start, await seller('lilac', 'free'), {host}, 'POST', 403);
+  await api(start, bob, {host:'co.in'}, 'POST', 400);
+  await api(start, bob, {host:'platform.in'}, 'POST', 400);
+  await api(start, alice, {host,records:[]}, 'POST', 400);
+  assert.deepEqual(await api(start, alice, {host:'HTTPS://Shop.Nectar.co.in/'}), {connectUrl});
+  const { automaticSetup, mapping } = await api(path, alice);
+  assert.equal(automaticSetup, true);
+  assert.equal(mapping.checking, true);
+  assert.match(mapping.challenge, /^dodomain-verify=[a-f0-9]{48}$/);
+  assert.deepEqual(records, { domain:'nectar.co.in', records:[
+    {type:'CNAME', host:'shop', value:'target.vercel-dns.com'},
+    {type:'TXT',host:'_dodomain-challenge.shop',value:mapping.challenge},
+  ], returnUrl:'https://techvstore.vercel.app/dashboard/settings/domain?setup=return' });
+  assert.doesNotMatch(JSON.stringify(await Domain.findOne({host}).lean()), /dd_sess_|dd_sk_/);
+  await api(start, bob, {host}, 'POST', 409);
+  await api(start, alice, {host:'shop.bloom.in'}, 'POST', 409);
+  const run = async () => {
+    await Domain.updateOne({host}, {nextCheckAt:new Date(0)});
+    await Promise.all([verifyPendingDomains(),verifyPendingDomains()]);
+  };
+  await api(path+'/check', alice, {verified:true}, 'POST', 409);
+  await run();
+  assert.equal(attached,0);
+  txt = mapping.challenge;
+  await Store.updateOne({ownerId:alice.id}, {manualPlan:'free'});
+  await run();
+  assert.equal(attached,0);
+  await Store.updateOne({ownerId:alice.id}, {manualPlan:'premium'});
+  await api(start, alice, {host});
+  await api(start, alice, {host}, 'POST', 429);
+  await run();
+  assert.equal(attached,1);
+  await api(lookup, null, null, 'GET', 404);
+  ready = true;
+  await run();
+  assert.equal(attached,1);
+  assert.equal((await api(path,alice)).mapping.status,'Connected');
+  assert.equal((await api(lookup)).slug,'nectar');
+  assert.equal((await api('/api/store/me',alice)).publicUrl,'https://' + host);
+  txt = '';
+  await api(lookup, null, null, 'GET', 404);
+  await api(path,alice,null,'DELETE');
+  const apex = {host:'bloom.in'};
+  await api(start,bob,apex);
+  assert.deepEqual(records.records[0], {type:'A',host:'@',value:'192.0.2.1'});
+  assert.equal(records.records[1].host,'_dodomain-challenge');
+  await api(path,bob,null,'DELETE');
+  assert.equal(await Domain.countDocuments(apex),0);
+  for (provider of ['limit','unsafe']) {
+    const err = await api(start,carol,apex,'POST',503);
+    assert.doesNotMatch(err.error,/secret|untrusted|dd_sk_/);
+    assert.equal(await Domain.countDocuments(apex),0);
+  }
+});
+
 test('custom storefronts require DNS, hosting, premium access and a matching public origin', async t => {
   const saved = { ...process.env };
   const config = { STOREFRONT_VERCEL_TOKEN: randomUUID(), STOREFRONT_VERCEL_PROJECT: 'prj_test',

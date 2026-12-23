@@ -10,6 +10,31 @@ The default URL is `http://localhost:3001`. Start Vite separately from the
 client directory. Use the release runbook for migration, isolated regression
 commands, HTTPS routing and rollback. [Release runbook](RELEASE.md)
 
+## Premium storefront domains
+
+Use the same Vercel project that serves the public storefront. Configure
+`STOREFRONT_VERCEL_TOKEN`, `STOREFRONT_VERCEL_PROJECT` and, for team projects,
+`STOREFRONT_VERCEL_TEAM` on the API. For hosted DNS approval, create a
+[DoDomain app](https://dodomain.io/docs/getting-started) and save its live
+`DODOMAIN_SECRET_KEY` as a server-only secret. Redeploy the API. Omitting the
+key keeps manual DNS setup available. No webhook or merchant API token is required.
+
+Premium sellers use `/dashboard/settings/domain`. DoDomain handles DNS approval
+for supported zones and returns to the dashboard on techvstore.vercel.app.
+The API requests the Vercel A or CNAME target and a per-host ownership TXT.
+Keep `_dodomain-challenge` for automatic connections and `_inspire` for manual
+connections. When Vercel requests additional proof, resume the provider flow
+or follow the records displayed under manual setup. Review conflicts before
+replacing an existing website. Disconnecting removes the hosting mapping.
+Remove any leftover routing records in the DNS provider before releasing a domain.
+
+The API checks ownership and routing independently on a timer for up to 24 hours
+while running. Sellers can also check on demand. A successful browser redirect
+alone cannot activate a domain. Plan loss pauses serving. A disabled provider,
+quota limit or unsupported DNS provider leaves manual verification available.
+The hosted flow is tested with isolated mocks using `DOMAIN_CONNECT_ONLY=1`
+in the client release harness.
+
 ## Local plan preview
 
 For the local dashboard on `http://localhost:8080`, start the preview MongoDB

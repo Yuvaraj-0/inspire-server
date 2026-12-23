@@ -33,6 +33,7 @@
     "passport-google-oauth20": "^2.0.0",
     "razorpay": "^2.9.6",
     "sharp": "^0.35.6",
+    "tldts": "7.6.10",
     "twilio": "^6.4.0",
     "zod": "^4.6.7"
   }
