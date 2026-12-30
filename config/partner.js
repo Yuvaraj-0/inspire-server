@@ -25,6 +25,9 @@ export function partnerConfig(e = process.env) {
   return {
     mode, clientId, secret, webhook, key: Buffer.from(key, 'base64'),
     checkout: mode === 'test' || e.RAZORPAY_PARTNER_LIVE_APPROVED === 'true',
+    // The test exception is opt-in, scoped by immutable store ID, and never applies to live grants.
+    testStore: mode === 'test' && /^[a-f0-9]{24}$/.test(e.RAZORPAY_PARTNER_TEST_STORE_ID || '')
+      ? e.RAZORPAY_PARTNER_TEST_STORE_ID : null,
     requireGateway: e.RAZORPAY_PARTNER_REQUIRE_GATEWAY === 'true',
     redirect: api + '/api/merchant/razorpay/callback', dashboard: site + '/dashboard/payments',
   };

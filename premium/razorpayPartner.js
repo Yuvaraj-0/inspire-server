@@ -22,7 +22,7 @@ const Pending = mongoose.model('RazorpayAuthorization', pendingSchema);
 const linkSchema = new mongoose.Schema({
   storeId: { type: oid, unique: true, required: true }, owner: oid, mode: String, clientId: String,
   merchant: { type: String, required: true }, sealed: { type: String, select: false },
-  expires: Date, refreshUntil: Date, lockUntil: Date, enabled: Boolean, reconnect: Boolean,
+  expires: Date, refreshUntil: Date, lockUntil: Date, enabled: Boolean, reconnect: Boolean, testOnly: Boolean,
   startedAt: Date, connection: String, autoEnable: Boolean, paused: Boolean, consentAt: Date, access: String,
 }, { timestamps: true });
 // One destination per store and a deterministic owner for every app webhook.
@@ -139,7 +139,7 @@ export function partnerRoutes(seller) {
         throw fail(409, 'Connection expired or replaced. Start again from Payments.');
       // Never silently move payments to a different account, or enable live money on OAuth return.
       try {
-        const update = { ...tokens, enabled: false, paused: false, connection: nonce(), startedAt: row.startedAt,
+        const update = { ...tokens, enabled: false, testOnly: false, paused: false, connection: nonce(), startedAt: row.startedAt,
           autoEnable: row.autoEnable, consentAt: row.autoEnable ? row.startedAt : null, access: row.access };
         if (row.previous) {
           const changed = await Link.updateOne({ ...identity, _id: row.previous,
@@ -207,10 +207,12 @@ export function onboardingHook(config, event) {
       startedAt: { $lt: new Date((at + 1) * 1000) } });
   });
 }
-export async function setPartnerEnabled(row, enabled, decision) {
-  if (enabled && !decision?.ready) throw fail(409, 'Wait for Razorpay approval or reconnect your account.');
+export async function setPartnerEnabled(row, enabled, decision, testOnly = false) {
+  if (testOnly && (!enabled || row.mode !== 'test' || !decision?.testAvailable))
+    throw fail(409, 'Test checkout is unavailable. Refresh the payment status.');
+  if (enabled && !testOnly && !decision?.ready) throw fail(409, 'Wait for Razorpay approval or reconnect your account.');
   const result = await Link.updateOne({ ...current(row), lockUntil: { $not: { $gt: new Date() } } }, {
-    $set: { enabled, autoEnable: false, paused: !enabled, consentAt: enabled ? decision.checkedAt : null,
+    $set: { enabled, testOnly, autoEnable: false, paused: !enabled, consentAt: enabled ? decision.checkedAt : null,
       access: enabled ? decision.access : null }, $inc: { __v: 1 },
   });
   if (!result.matchedCount) throw fail(409, 'Payment connection changed. Reload and try again.');
@@ -259,7 +261,14 @@ export async function partnerProvider(storeId, merchant) {
     merchant, oauth: true, mode: row.mode === 'live' ? 'razorpay' : 'razorpay_test',
     key: tokens.key, secret: config.secret,
     rp: {
-      orders: { create: payload => api('orders', payload) },
+      orders: {
+        create: payload => api('orders', payload),
+        // Limit the read to the current second onward. No order or customer data is retained.
+        checkAccess: async () => {
+          const result = await api('orders?count=1&from=' + Math.floor(Date.now() / 1000));
+          return result?.entity === 'collection' && Array.isArray(result.items);
+        },
+      },
       payments: { fetch: id => api('payments/' + encodeURIComponent(id)) },
       refunds: { fetch: id => api('refunds/' + encodeURIComponent(id)) },
     },

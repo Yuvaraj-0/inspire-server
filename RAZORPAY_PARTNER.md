@@ -11,6 +11,14 @@ TechVStore uses [Razorpay Technology Partner OAuth](https://razorpay.com/docs/pa
 5. Set `RAZORPAY_PARTNER_MODE=test` on a development or staging API and restart. The default is `off`. Leave `RAZORPAY_PARTNER_LIVE_APPROVED=false`. If Razorpay requires separate Payment Gateway confirmation for this app, enable `RAZORPAY_PARTNER_REQUIRE_GATEWAY=true` and subscribe to the corresponding product events before connecting a merchant. Use a separate database and application for production. The legacy `STORE_TEST_MERCHANTS` map is unnecessary for OAuth.
 6. In Dashboard → Payments, review the store and test badge. Optionally select the automatic activation checkbox and choose **Set up payments**. Complete authorization in the same tab and confirm the merchant ID. Wait for **Active**. Without opt-in, click **Enable online payments**. If application credentials are unavailable the local simulator stays separate and cannot grant approval. Make a test purchase from a separate browser. Check the merchant Dashboard, TechVStore seller order, captured payment webhook and test ledger. Test a failed payment and a refund in Razorpay. Confirm a second store never sees that order.
 
+## Optional test checkout for an already connected merchant
+
+When an application cannot receive a fresh activation event, set `RAZORPAY_PARTNER_TEST_STORE_ID` to one immutable store ObjectId in the staging service and deploy. Leave it unset by default. The owner must use **Enable test checkout** in Payments. Automatic activation consent alone does not start this fallback.
+
+The API checks the connected test OAuth grant with a [read-only Orders request](https://razorpay.com/docs/api/orders/fetch-all/). Only the response format is checked. Order creation and capture still require Razorpay. The check cannot establish activation, KYC, bank verification or settlement eligibility. The dashboard keeps the signed approval status visible. Test orders may consume stock and are flagged as tests. Use a dedicated sample item.
+
+The exception is ignored in live mode. A blocked status, missing required gateway approval, lost Premium access or a revoked connection prevents new test checkouts. Pause in Payments, then remove the environment setting and redeploy to retire the exception. A new connection requires a new opt-in.
+
 ## Seller KYC and settlement bank details
 
 Once connected, use **Dashboard → Payments → Payment activation**. Confirm the merchant ID before making changes. Both setup buttons open the [Razorpay Dashboard](https://dashboard.razorpay.com/) in a new tab.
@@ -26,7 +34,7 @@ Once connected, use **Dashboard → Payments → Payment activation**. Confirm t
 | Provider update | Seller view and action |
 | --- | --- |
 | No grant or grant in progress | Not started or In progress. Retry after cancellation or expiry. |
-| OAuth completed without current approval | Awaiting confirmation. Keep checkout off. |
+| OAuth completed without current approval | Awaiting confirmation. Live checkout stays off. The designated test store can opt into sandbox checkout. |
 | `account.activated_kyc_pending` if supplied | KYC pending. Complete verification on Razorpay. Keep checkout off. |
 | `account.under_review` | Under review. Wait for a signed decision. |
 | `account.needs_clarification` | Needs info. Supply the requested details on Razorpay. |

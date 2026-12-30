@@ -28,6 +28,7 @@ const delivery = {
 const sign = (key, text) => createHmac('sha256', key).update(text).digest('hex');
 const calls = [];
 let merchant = 'acc_Alpha', charge, mode = 'test', refresh = 0, revokeFailure = false, onCreate;
+let testAccessStatus = 200;
 const tokens = () => ({
   public_token: 'rzp_' + mode + '_oauth_' + merchant, token_type: 'Bearer', expires_in: 7862400,
   access_token: 'private-' + merchant + refresh, refresh_token: 'renew-' + merchant + refresh,
@@ -70,11 +71,15 @@ before(async () => {
       return Response.json({ message: 'Token Revoked' });
     }
     if (options.headers.Authorization !== 'Bearer ' + tokens().access_token) return Response.json({}, { status: 401 });
+    if (endpoint.startsWith('https://api.razorpay.com/v1/orders?count=1&from=')) {
+      assert.equal(options.method, 'GET');
+      return Response.json({ entity: 'collection', items: [] }, { status: testAccessStatus });
+    }
     if (endpoint === 'https://api.razorpay.com/v1/orders') {
       if (onCreate) await onCreate();
-      return Response.json({ ...body, id: 'order_' + mode });
+      return Response.json({ ...body, id: 'order_' + (merchant === 'acc_Sandbox' ? 'sandbox' : mode) });
     }
-    if (endpoint === 'https://api.razorpay.com/v1/payments/pay_123') return Response.json(charge);
+    if (endpoint === 'https://api.razorpay.com/v1/payments/' + charge?.id) return Response.json(charge);
     if (endpoint === 'https://api.razorpay.com/v1/payments/pay_failed')
       return Response.json({ ...charge, id: 'pay_failed', status: 'failed' });
     if (endpoint === 'https://api.razorpay.com/v1/refunds/'+refund.id) {
@@ -362,6 +367,13 @@ for (const env of ['test', 'live']) test(env + ' checkout verifies merchant capt
   await call(path, null, input, 403);
   const initial = await settings(a);
   assert.equal(initial.partner.status, 'awaiting_confirmation');
+  if (env === 'live') {
+    process.env.RAZORPAY_PARTNER_TEST_STORE_ID = alpha.id;
+    assert.equal((await settings(a)).partner.testAvailable, false);
+    await call(seller, a, { online: true, testOnly: true, mode: method, merchant,
+      connection: initial.partner.connection }, 409, 'PUT');
+    delete process.env.RAZORPAY_PARTNER_TEST_STORE_ID;
+  }
   await toggle(a, initial, true, 409);
   await notify(lifecycle('activated'));
   assert.equal((await settings(a)).enabled, false);
@@ -434,4 +446,69 @@ test('approval lost during provider order creation withholds checkout and keeps 
   assert.equal((await call('/api/public/alpha/website')).features.online, null);
   assert.equal((await Product.findById(product.id)).variants[0].sizes[0].stock, 3);
   await call(disconnect, a, null, 200, 'DELETE');
+});
+
+test('one allowlisted test store can check OAuth, opt in and capture ₹1 without granting activation', async () => {
+  merchant = 'acc_Sandbox';
+  await finish(a, await authorize(a, consent));
+  const initial = await settings(a);
+  const input = { online: true, merchant, mode: 'razorpay_test', connection: initial.partner.connection, testOnly: true };
+  const optIn = expected => call(seller, a, input, expected, 'PUT');
+  const website = async () => (await call('/api/public/alpha/website')).features.online;
+  try {
+    assert.equal(initial.partner.testAvailable, false);
+    process.env.RAZORPAY_PARTNER_TEST_STORE_ID = beta.id;
+    await optIn(409);
+    process.env.RAZORPAY_PARTNER_TEST_STORE_ID = alpha.id;
+    await call(seller, null, input, 401, 'PUT');
+    await call(seller, b, input, 503, 'PUT');
+    await call(seller, a, { ...input, connection: 'stale' }, 409, 'PUT');
+    await toggle(a, initial, true, 409);
+    process.env.RAZORPAY_PARTNER_REQUIRE_GATEWAY = 'true';
+    await optIn(409);
+    delete process.env.RAZORPAY_PARTNER_REQUIRE_GATEWAY;
+    assert.equal((await settings(a)).partner.testAvailable, true);
+    assert.equal(await website(), null);
+    testAccessStatus = 503;
+    await optIn(502);
+    assert.equal(await website(), null);
+    testAccessStatus = 200;
+    await optIn(200);
+    const result = await settings(a);
+    assert.equal(result.partner.status, 'awaiting_confirmation');
+    assert.equal(result.partner.ready, false);
+    assert.deepEqual(result.partner.verification, { kyc: null, bank: null, updatedAt: null });
+    assert.equal(await website(), 'razorpay_test');
+    delete process.env.RAZORPAY_PARTNER_TEST_STORE_ID;
+    assert.equal(await website(), null);
+    process.env.RAZORPAY_PARTNER_TEST_STORE_ID = alpha.id;
+    await toggle(a, result, false);
+    assert.equal(await website(), null);
+    await optIn(200);
+    const sample = await Product.create({storeId: alpha.id, name: 'Test only', category: 'Sample', basePrice: 1});
+    const items = [{ productId: sample.id, quantity: 1 }];
+    const { quoteId } = await call('/api/public/alpha/checkout/quote', null, { items });
+    const requestId = randomUUID();
+    const intent = await call('/api/public/alpha/premium/payments', null, {items, requestId, delivery, quoteId, mode: input.mode});
+    assert.equal(intent.amount, 100);
+    assert.equal(intent.mode, 'razorpay_test');
+    charge = { id: 'pay_sandbox', order_id: intent.reference, amount: 100, status: 'captured', currency: 'INR' };
+    const receipt = await call('/api/public/alpha/confirm-payment/' + intent.intent, null,
+      { requestId, payment: charge.id, signature: sign(secret, intent.reference + '|' + charge.id) });
+    const saved = await Order.findById(receipt.orderId).select('+testPayment');
+    assert.equal(saved.totalAmount, 1);
+    assert.equal(saved.testPayment, true);
+    assert.equal((await settings(a)).partner.lastOrder, saved.id);
+    const now = Math.floor(Date.now()/1000);
+    await notify(lifecycle('under_review', now));
+    assert.equal(await website(), null);
+    await optIn(409);
+    await notify(lifecycle('suspended', now + 1));
+    await optIn(409);
+    assert.equal(await website(), null);
+  } finally {
+    delete process.env.RAZORPAY_PARTNER_TEST_STORE_ID;
+    delete process.env.RAZORPAY_PARTNER_REQUIRE_GATEWAY;
+    testAccessStatus = 200;
+  }
 });

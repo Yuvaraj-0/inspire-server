@@ -137,9 +137,16 @@ export async function eligibility(row, owner) {
     updatedAt: showAccount ? new Date(account.at * 1000) : null,
   };
   const ready = !!access && config.checkout && !needsReconnect(row) && status === 'activated';
+  // A test token can exercise Checkout without asserting anything about KYC or settlements.
+  // Never replace a restrictive decision, a required gateway check or a previous suspension.
+  const testAvailable = config.mode === 'test' && config.testStore === String(row.storeId) &&
+    !!access && config.checkout && !needsReconnect(row) && !!row.connection &&
+    status === 'awaiting_confirmation' && !record?.terminalAt && !record?.stoppedAt &&
+    (!gateway && !config.requireGateway || confirmedForConnection(gateway));
   const consent = !!access && row.access === access && !!row.consentAt && (!stoppedAt || row.consentAt > stoppedAt);
   const autoEnable = consent && !!row.autoEnable && !row.paused;
-  const enabled = ready && !row.paused && (autoEnable || (consent && !!row.enabled));
-  return { enabled, ready, autoEnable, status, access, checkedAt, verificationStatus, paused: !!row.paused || (!!row.consentAt && !consent),
+  const testEnabled = testAvailable && consent && !!row.testOnly && !!row.enabled;
+  const enabled = !row.paused && (testEnabled || (ready && (autoEnable || (consent && !!row.enabled))));
+  return { enabled, ready, testAvailable, autoEnable, status, access, checkedAt, verificationStatus, paused: !!row.paused || (!!row.consentAt && !consent),
     confirmedAt: latest ? new Date(latest * 1000) : null };
 }

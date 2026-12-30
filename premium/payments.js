@@ -297,7 +297,7 @@ export function payments(shop, seller) {
         connection: link?.connection, available: config.checkout,
         status: decision?.status || (pending ? 'in_progress' : 'not_started'),
         verification: decision?.verificationStatus,
-        confirmedAt: decision?.confirmedAt, ready: !!decision?.ready,
+        confirmedAt: decision?.confirmedAt, ready: !!decision?.ready, testAvailable: !!decision?.testAvailable,
         autoEnable: !!decision?.autoEnable, paused: !!decision?.paused,
         lastOrder: lastCapture?.order ?? null,
       },
@@ -307,16 +307,26 @@ export function payments(shop, seller) {
   });
   seller.put('/payments', async (req, res) => {
     const patch = read(z.object({ online: z.boolean(), merchant: z.string().optional(), mode: z.string().optional(),
-      connection: z.string().optional() }).strict(), req.body);
+      connection: z.string().optional(), testOnly: z.literal(true).optional() }).strict(), req.body);
     const link = await partnerLink(req.store.id);
     if (link) {
       if (!link.owner.equals(req.user._id) || patch.merchant !== link.merchant || patch.mode !== partnerMode(link) ||
           patch.connection !== link.connection)
         throw fail(409, 'Payment connection changed. Refresh before continuing.');
       if (patch.online && needsReconnect(link)) throw fail(409, 'Reconnect Razorpay before enabling payments.');
-      await setPartnerEnabled(link, patch.online, patch.online && await eligibility(link, req.user._id));
+      if (patch.testOnly) {
+        if (!patch.online || !(await eligibility(link, req.user._id)).testAvailable)
+          throw fail(409, 'Test checkout is unavailable. Refresh the payment status.');
+        const provider = await partnerProvider(req.store.id, link.merchant);
+        if (provider?.mode !== 'razorpay_test' || !provider.key?.startsWith('rzp_test_oauth_') ||
+            !await provider.rp.orders.checkAccess())
+          throw fail(409, 'Could not verify Razorpay test access. Check the connection and retry.');
+        // Recheck approval and access after the request. The versioned write rejects concurrent
+        // changes (including token renewal), so a stale click cannot resume a paused connection.
+      }
+      await setPartnerEnabled(link, patch.online, patch.online && await eligibility(link, req.user._id), patch.testOnly);
     } else {
-      if (patch.merchant || patch.connection || (patch.online && !provider(req.store.id))) throw fail(503, 'No merchant account connected');
+      if (patch.testOnly || patch.merchant || patch.connection || (patch.online && !provider(req.store.id))) throw fail(503, 'No merchant account connected');
       await preference(req, { online: patch.online });
     }
     res.json({ ok: true });
