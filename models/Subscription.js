@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 
 const subscriptionSchema = new mongoose.Schema({
+  paymentRevision: { type: Number, select: false },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, unique: true, index: true },
   requestedTier: { type: String, match: /^[a-z][a-z0-9-]{1,39}$/ },
   providerPlanId: String,

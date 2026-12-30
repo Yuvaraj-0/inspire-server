@@ -50,7 +50,8 @@ export async function reconcile(id) {
     const end = Number.isSafeInteger(seconds) && seconds > 0 ? new Date(seconds * 1000) : null;
     if (entity.status === 'active' && (!end || !Number.isFinite(end.valueOf()))) throw fail(502, 'Missing subscription period end');
     const updated = await Subscription.findOneAndUpdate({ _id: row.id, razorpaySubId: id, __v: row.__v ?? null },
-      { $set: { plan: row.requestedTier||'basic', verifiedPremium:row.requestedTier==='premium', verifiedPlan: !!row.providerPlanId, status: entity.status, currentPeriodEnd: end }, $inc: { __v: 1 } },
+      { $set: { plan: row.requestedTier||'basic', verifiedPremium:row.requestedTier==='premium', verifiedPlan: !!row.providerPlanId, status: entity.status, currentPeriodEnd: end },
+        $inc: { __v: 1, ...((row.status !== 'active' || entity.status !== 'active' || !(row.currentPeriodEnd > new Date())) && { paymentRevision: 1 }) } },
       { returnDocument: 'after' });
     if (updated) return updated;
   }

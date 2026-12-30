@@ -5,6 +5,8 @@ import { partnerConfig } from '../config/partner.js';
 import { fail } from '../middleware/tenant.js';
 import { oid, read, scope, preference } from './core.js';
 import { serial } from '../services/inventory.js';
+import { accessKey, needsReconnect, recordOnboarding } from './onboarding.js';
+export { needsReconnect };
 
 const day = 86400000;
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -14,12 +16,14 @@ const pendingSchema = new mongoose.Schema({
   storeId: { type: oid, unique: true }, owner: oid, clientId: String, mode: String,
   state: { type: String, unique: true }, ticket: String, code: String,
   expires: { type: Date, expires: 0 },
+  startedAt: Date, autoEnable: Boolean, access: String, previous: String,
 });
 const Pending = mongoose.model('RazorpayAuthorization', pendingSchema);
 const linkSchema = new mongoose.Schema({
   storeId: { type: oid, unique: true, required: true }, owner: oid, mode: String, clientId: String,
   merchant: { type: String, required: true }, sealed: { type: String, select: false },
   expires: Date, refreshUntil: Date, lockUntil: Date, enabled: Boolean, reconnect: Boolean,
+  startedAt: Date, connection: String, autoEnable: Boolean, paused: Boolean, consentAt: Date, access: String,
 }, { timestamps: true });
 // One destination per store and a deterministic owner for every app webhook.
 linkSchema.index({ mode: 1, merchant: 1 }, { unique: true });
@@ -92,10 +96,18 @@ export function partnerRoutes(seller) {
   seller.post('/payments/razorpay/start', async (req, res) => {
     const config = partnerConfig();
     if (!config) throw fail(503, 'Razorpay Partner setup is not available yet.');
-    read(z.object({}).strict(), req.body);
+    const input = read(z.object({ autoEnable: z.boolean().optional(), mode: z.enum(['test','live']).optional() }).strict(), req.body);
+    if (!config.checkout || ((input.mode || input.autoEnable) && input.mode !== config.mode))
+      throw fail(409, 'Payment mode unavailable. Refresh before continuing.');
+    const access = await accessKey(req.store.id, req.user._id);
+    if (!access) throw fail(403, 'An active Premium store is required.');
+    const previous = await partnerLink(req.store.id);
+    if (previous && (!previous.owner.equals(req.user._id) || !needsReconnect(previous)))
+      throw fail(409, 'A merchant is already connected. Refresh Payments.');
     const state = nonce();
     await Pending.findOneAndUpdate(scope(req), {
-      $set: { ...appScope(config), owner: req.user._id, state: digest(state), expires: new Date(Date.now() + 600000) },
+      $set: { ...appScope(config), owner: req.user._id, state: digest(state), expires: new Date(Date.now() + 600000),
+        access, autoEnable: !!input.autoEnable, startedAt: new Date(), previous: previous?.id || null },
       $unset: { ticket: 1, code: 1 },
     }, { upsert: true });
     const query = new URLSearchParams({
@@ -109,29 +121,40 @@ export function partnerRoutes(seller) {
     const config = partnerConfig();
     if (!config) throw fail(503, 'Razorpay Partner setup is not available yet.');
     const { state, ticket } = read(z.object({ state: opaque, ticket: opaque }).strict(), req.body);
-    const row = await Pending.findOneAndDelete({
+    const row = await Pending.findOneAndUpdate({
       ...scope(req), ...appScope(config), owner: req.user._id, expires: { $gt: new Date() },
       state: digest(state), ticket: digest(ticket),
-    });
+    }, { $set: { ticket: 'consumed' }, $unset: { code: 1 } }, { returnDocument: 'before' });
     if (!row) throw fail(409, 'Connection expired or already used. Start again from Payments.');
     await serial(req.store.id, async () => {
+      if (!config.checkout || !row.access || row.access !== await accessKey(req.store.id, row.owner))
+        throw fail(409, 'Store access changed. Start again from Payments.');
       const data = await auth(config, 'token', {
         grant_type: 'authorization_code', redirect_uri: config.redirect, mode: config.mode,
         code: open(config, row, 'code', row.code),
       });
       const identity = { ...scope(req), ...appScope(config), owner: req.user._id, merchant: data.razorpay_account_id };
       const tokens = credentials(config, identity, data);
+      if (!await Pending.exists({ _id: row.id, state: row.state, ticket: 'consumed', expires: { $gt: new Date() } }))
+        throw fail(409, 'Connection expired or replaced. Start again from Payments.');
       // Never silently move payments to a different account, or enable live money on OAuth return.
       try {
-        await Link.findOneAndUpdate(identity, {
-          $set: { ...tokens, enabled: false }, $inc: { __v: 1 }, $unset: { lockUntil: 1 },
-        }, { upsert: true });
+        const update = { ...tokens, enabled: false, paused: false, connection: nonce(), startedAt: row.startedAt,
+          autoEnable: row.autoEnable, consentAt: row.autoEnable ? row.startedAt : null, access: row.access };
+        if (row.previous) {
+          const changed = await Link.updateOne({ ...identity, _id: row.previous,
+            $or: [{ reconnect: true }, { refreshUntil: { $lte: new Date() } }] },
+          { $set: update, $inc: { __v: 1 }, $unset: { lockUntil: 1 } });
+          if (!changed.matchedCount) throw fail(409, 'Reconnect the same account or start again from Payments.');
+        } else {
+          await Link.create({ ...identity, ...update });
+        }
       } catch (error) {
         if (error.code === 11000) throw fail(409, 'Account already linked. Disconnect the previous account first.');
         throw error;
       }
       await preference(req, { online: false });
-    });
+    }).finally(() => Pending.deleteOne({ _id: row.id, state: row.state }));
     res.json({ ok: true });
   });
 }
@@ -172,16 +195,30 @@ export function partnerStore(merchant) {
   const config = partnerConfig();
   return config && Link.findOne({ merchant, ...appScope(config) }).select('storeId');
 }
-export function needsReconnect(row) {
-  return !!row && (row.reconnect || row.refreshUntil <= new Date());
+export function onboardingPending(req, config) {
+  return Pending.exists({ ...scope(req), ...appScope(config), owner: req.user._id, expires: { $gt: new Date() } });
 }
-export async function setPartnerEnabled(row, enabled) {
-  const result = await Link.updateOne({ _id: row.id, storeId: row.storeId, __v: row.__v }, { $set: { enabled } });
+export function onboardingHook(config, event) {
+  return recordOnboarding(config, event, async (merchant, at) => {
+    if (await partnerStore(merchant)) return true;
+    // Razorpay knows the account before the OAuth callback reveals its ID to us.
+    // Pending evidence can only be used by the exact ID returned by token exchange.
+    return Pending.exists({ ...appScope(config), expires: { $gt: new Date() },
+      startedAt: { $lt: new Date((at + 1) * 1000) } });
+  });
+}
+export async function setPartnerEnabled(row, enabled, decision) {
+  if (enabled && !decision?.ready) throw fail(409, 'Wait for Razorpay approval or reconnect your account.');
+  const result = await Link.updateOne({ ...current(row), lockUntil: { $not: { $gt: new Date() } } }, {
+    $set: { enabled, autoEnable: false, paused: !enabled, consentAt: enabled ? decision.checkedAt : null,
+      access: enabled ? decision.access : null }, $inc: { __v: 1 },
+  });
   if (!result.matchedCount) throw fail(409, 'Payment connection changed. Reload and try again.');
+  row.__v++;
 }
 const current = row => ({ _id: row.id, storeId: row.storeId, __v: row.__v });
 async function invalidate(row) {
-  await Link.updateOne(current(row), { $set: { reconnect: true, enabled: false } });
+  await Link.updateOne(current(row), { $set: { reconnect: true, enabled: false, autoEnable: false, consentAt: null } });
 }
 async function renew(config, row) {
   const filter = current(row);

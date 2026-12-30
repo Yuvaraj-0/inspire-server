@@ -24,6 +24,8 @@ export function partnerConfig(e = process.env) {
   }
   return {
     mode, clientId, secret, webhook, key: Buffer.from(key, 'base64'),
+    checkout: mode === 'test' || e.RAZORPAY_PARTNER_LIVE_APPROVED === 'true',
+    requireGateway: e.RAZORPAY_PARTNER_REQUIRE_GATEWAY === 'true',
     redirect: api + '/api/merchant/razorpay/callback', dashboard: site + '/dashboard/payments',
   };
 }

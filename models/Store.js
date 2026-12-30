@@ -8,6 +8,9 @@ export const RESERVED_STORE_SLUGS = new Set([
 export const STORE_SLUG_PATTERN = /^[a-z0-9-]{3,30}$/;
 
 const storeSchema = new mongoose.Schema({
+  paymentRevision: { type: Number, select: false },
+  guideCheckoutTier: { type: String, enum: ['free', 'basic', 'premium'], select: false },
+  guideSharedSlug: { type: String, select: false },
   manualPlan: { type: String, match: /^[a-z][a-z0-9-]{1,39}$/, select: false },
   grantPlan: {type:String,enum:['basic','premium'],select:false},
   grantUntil: {type:Date,select:false},
@@ -34,5 +37,16 @@ const storeSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 storeSchema.index({ legacy: 1 }, { unique: true, partialFilterExpression: { legacy: true } });
+
+// An entitlement or ownership change retires any earlier checkout consent.
+const accessFields = ['manualPlan', 'developmentPlan', 'grantPlan', 'grantUntil', 'ownerId', 'isActive'];
+storeSchema.pre(['updateOne', 'findOneAndUpdate', 'updateMany'], function () {
+  const update = this.getUpdate();
+  if (accessFields.some(k => Object.hasOwn(update, k) || k in (update.$set || {}) || k in (update.$unset || {})))
+    (update.$inc ??= {}).paymentRevision = 1;
+});
+storeSchema.pre('save', function () {
+  if (!this.isNew && accessFields.some(k => this.isModified(k))) this.$inc('paymentRevision', 1);
+});
 
 export default mongoose.model('Store', storeSchema);

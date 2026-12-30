@@ -15,8 +15,10 @@ import { priced, hash, settleCoupon } from './coupons.js';
 import { completed } from './customers.js';
 import { combineLines } from './lines.js';
 import { partnerConfig } from '../config/partner.js';
+import { eligibility } from './onboarding.js';
 import {
   partnerLink, partnerStore, partnerProvider, partnerRoutes, disconnectPartner, setPartnerEnabled, needsReconnect,
+  onboardingHook, onboardingPending,
 } from './razorpayPartner.js';
 const Intent = model(
   'StorePayment',
@@ -67,12 +69,22 @@ function provider(storeId) {
 }
 const partnerMode = link => link.mode === 'live' ? 'razorpay' : 'razorpay_test';
 async function activeMethod(storeId, owner, link) {
-  if (link) return (!owner || link.owner.equals(owner)) && link.enabled && !needsReconnect(link) ? partnerMode(link) : null;
+  if (link) return (await eligibility(link, owner)).enabled ? partnerMode(link) : null;
   const p = provider(storeId);
   return p && (await preferences.findOne({ storeId }))?.online ? p.mode : null;
 }
 export async function method(storeId, owner) {
   return activeMethod(storeId, owner, await partnerLink(storeId));
+}
+export async function paymentGuide(storeId, owner) {
+  const config = partnerConfig();
+  const link = await partnerLink(storeId);
+  const decision = link && await eligibility(link, owner);
+  return {
+    payment: link ? decision.enabled && partnerMode(link) : await activeMethod(storeId, owner, null),
+    connection: config?.checkout && config.mode,
+    approval: needsReconnect(link) ? 'reconnect' : decision?.status,
+  };
 }
 function verify(secret, message, signature) {
   if (
@@ -167,6 +179,9 @@ export async function partnerHook(req, res) {
   if (!config) throw fail(404, 'Partner unavailable');
   const event = signedEvent(req, config.webhook);
   if (typeof event?.account_id !== 'string') throw fail(400, 'Missing merchant');
+  if (await onboardingHook(config, event)) return res.json({ received: true });
+  if (!['payment.captured', 'payment.failed', 'refund.processed'].includes(event.event))
+    return res.json({ received: true });
   const link = await partnerStore(event.account_id);
   if (!link) throw fail(403, 'Unexpected merchant');
   const merchant = await partnerProvider(link.storeId, event.account_id);
@@ -263,25 +278,45 @@ export function payments(shop, seller) {
     const config = partnerConfig();
     const link = await partnerLink(req.store.id);
     if (link && !link.owner.equals(req.user._id)) throw fail(403, 'Contact support to review this store account.');
-    res.json({
-      mode: link ? partnerMode(link) : provider(req.store.id)?.mode,
-      partner: config && { mode: config.mode, merchant: link?.merchant, reconnect: needsReconnect(link) },
-      enabled: !!(await activeMethod(req.store.id, req.user._id, link)),
-      rows: await Intent.find(scope(req))
+    const decision = link && await eligibility(link, req.user._id);
+    const pending = config && !link && await onboardingPending(req, config);
+    // A previous merchant, a simulator or a test purchase cannot verify live checkout.
+    const [lastCapture, rows] = await Promise.all([
+      link && Intent.findOne({
+        ...scope(req), oauth: true, merchant: link.merchant, mode: partnerMode(link),
+        state: 'successful', order: { $ne: null },
+      }).sort({ createdAt: -1 }).select('order').lean(),
+      Intent.find(scope(req))
         .sort({ createdAt: -1 })
         .select('amount mode reference state order payment failedAttempt createdAt expires'),
+    ]);
+    res.set('Cache-Control', 'private, no-store').json({
+      mode: link ? partnerMode(link) : provider(req.store.id)?.mode,
+      partner: config && {
+        mode: config.mode, merchant: link?.merchant, reconnect: needsReconnect(link),
+        connection: link?.connection, available: config.checkout,
+        status: decision?.status || (pending ? 'in_progress' : 'not_started'),
+        verification: decision?.verificationStatus,
+        confirmedAt: decision?.confirmedAt, ready: !!decision?.ready,
+        autoEnable: !!decision?.autoEnable, paused: !!decision?.paused,
+        lastOrder: lastCapture?.order ?? null,
+      },
+      enabled: decision ? decision.enabled : !!(await activeMethod(req.store.id, req.user._id, link)),
+      rows,
     });
   });
   seller.put('/payments', async (req, res) => {
-    const patch = read(z.object({ online: z.boolean(), merchant: z.string().optional(), mode: z.string().optional() }).strict(), req.body);
+    const patch = read(z.object({ online: z.boolean(), merchant: z.string().optional(), mode: z.string().optional(),
+      connection: z.string().optional() }).strict(), req.body);
     const link = await partnerLink(req.store.id);
     if (link) {
-      if (!link.owner.equals(req.user._id) || patch.merchant !== link.merchant || patch.mode !== partnerMode(link))
+      if (!link.owner.equals(req.user._id) || patch.merchant !== link.merchant || patch.mode !== partnerMode(link) ||
+          patch.connection !== link.connection)
         throw fail(409, 'Payment connection changed. Refresh before continuing.');
       if (patch.online && needsReconnect(link)) throw fail(409, 'Reconnect Razorpay before enabling payments.');
-      await setPartnerEnabled(link, patch.online);
+      await setPartnerEnabled(link, patch.online, patch.online && await eligibility(link, req.user._id));
     } else {
-      if (patch.merchant || (patch.online && !provider(req.store.id))) throw fail(503, 'No merchant account connected');
+      if (patch.merchant || patch.connection || (patch.online && !provider(req.store.id))) throw fail(503, 'No merchant account connected');
       await preference(req, { online: patch.online });
     }
     res.json({ ok: true });
@@ -294,6 +329,12 @@ export function payments(shop, seller) {
       throw fail(409, 'Payment method changed. Reload and select a payment method.');
     const p = link ? await partnerProvider(req.store.id, link.merchant) : provider(req.store.id);
     if (!p || p.mode !== active) throw fail(403, 'Online payments disabled');
+    async function stillEligible() {
+      if (!link) return true;
+      const latest = await partnerLink(req.store.id);
+      return latest?.id === link.id && latest.connection === link.connection &&
+        (await eligibility(latest, req.store.ownerId)).enabled;
+    }
     const request = read(z.string().uuid(), req.body?.requestId);
     const lines = combineLines(req.body.items);
     const fields = checkoutFields(req.body.delivery, lines, req.user?._id || null);
@@ -328,18 +369,21 @@ export function payments(shop, seller) {
         mode: p.mode,
       });
       try {
+        if (!await stillEligible()) throw fail(403, 'Online payments disabled');
         const reference = p.rp
           ? (await p.rp.orders.create({ amount: row.amount, currency: 'INR', receipt: row.id })).id
           : 'sim_' + randomUUID();
         if (p.oauth && !/^order_[A-Za-z0-9]+$/.test(reference)) throw fail(502, 'Invalid provider order');
+        if (!await stillEligible()) throw fail(403, 'Online payments disabled');
         row.reference = reference;
         row.state = 'pending';
         await row.save();
-      } catch {
+      } catch (error) {
         row.state = 'failed';
         row.set('snapshot.deliveryPin', undefined);
         await row.save();
         await settleCoupon(row.storeId, q.couponId, request, false);
+        if (error.publicMessage||error.status===403) throw error;
         throw fail(502, 'Payment provider unavailable');
       }
     }
@@ -348,6 +392,7 @@ export function payments(shop, seller) {
     if (row.state === 'successful')
       return res.json(receipt(found(await Order.findOne({ ...scope(req), _id: row.order }).select("+guestTrackingKey"))));
     if (row.state !== 'pending' || row.expires <= new Date()) throw fail(409, 'Start a new payment');
+    if (!await stillEligible()) throw fail(403, 'Online payments disabled');
     res.json({ intent: row.id, mode: p.mode, reference: row.reference, amount: row.amount, key: p.key });
   }));
 }
