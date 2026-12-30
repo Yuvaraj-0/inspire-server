@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
 import Product from '../models/Product.js';
 import Order from '../models/Order.js';
+import { orderCommitted } from './orderAlerts.js';
 import { fail } from '../middleware/tenant.js';
 import { Coupon, settleCoupon } from '../premium/coupons.js';
 import { Incident } from '../platform/models.js';
@@ -80,6 +81,7 @@ export async function persistOrder(fields, couponId, claim) {
         ...fields,
         ...(fields.checkoutType === 'guest' && !fields.userId && { guestTrackingKey: randomBytes(24).toString('hex') }),
         stockApplied: true,
+        sellerUnread: true,
         couponId,
         couponClaim: couponId ? claim : undefined,
       }).save();
@@ -88,7 +90,9 @@ export async function persistOrder(fields, couponId, claim) {
       return { order, created: true };
     });
   try {
-    return await run();
+    const result = await run();
+    if (result.created) orderCommitted(result.order);
+    return result;
   } catch (e) {
     if (e.code === 11000 && (await Order.exists(key))) return run();
     if (fields.paymentId)

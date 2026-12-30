@@ -69,6 +69,10 @@ import { resolveDomain, storefrontOrigin } from './premium/identity.js';
 app.use(cors((req, done) => {
   const origin = req.get('origin');
   if (!origin || origin === clientOrigin) return done(null, { origin: true, credentials: true });
+  // Packaged seller apps use bearer authentication and never share browser cookies.
+  if (['https://localhost', 'capacitor://localhost'].includes(origin) &&
+      /^\/(?:auth\/(?:login|register|me|providers|email\/(?:config|request|confirm)|mobile\/exchange)$|api\/(?:seller|store|billing)(?:\/|$))/.test(req.path))
+    return done(null, { origin, credentials: false, allowedHeaders: ['Content-Type', 'Authorization'] });
   // A seller domain only gets its public store. Authentication stays on the platform origin.
   storefrontOrigin(req, origin).then(ok => {
     if (!ok) return done(fail(403, 'Origin is not allowed'));
@@ -110,6 +114,8 @@ app.use('/api/seller', protect, getMyStore, (req, res, next) => {
   next();
 });
 app.get('/api/seller/announcements',notices('sellers'));
+import mobileSeller from './routes/mobileSeller.js';
+app.use('/api/seller/mobile', mobileSeller);
 app.route('/api/seller/razorpay').get(partnerStatus).delete(removePartner);
 app.use('/api/seller/premium',seller);
 app.get('/api/seller/overview', sellerOverview);

@@ -6,6 +6,7 @@ import { rateLimit } from 'express-rate-limit';
 import passport from 'passport';
 import { Strategy as GoogleStrategy } from 'passport-google-oauth20';
 import User from '../models/User.js';
+import { issueTicket, exchangeTicket, mobileCallback } from '../services/mobileLogin.js';
 import { protect, signToken } from '../middleware/auth.js';
 
 const router = Router();
@@ -116,22 +117,32 @@ router.get('/me', protect, (req, res) => {
   res.json({ id, email, role });
 });
 
+router.post('/mobile/exchange', throttle(20), exchangeTicket);
+
 router.get('/google', throttle(20), (req, res, next) => {
   // Bind the fixed callback destination to the random state and its HTTP-only cookie.
   const publicLogin = req.query.site === 'storefront' && !!process.env.PUBLIC_STOREFRONT_URL;
   if (!googleEnabled) return res.redirect(publicLogin ? process.env.PUBLIC_STOREFRONT_URL + '/auth/callback?error=google_failed' : failed);
-  const state = (publicLogin ? 'shop-' : '') + randomBytes(32).toString('hex');
+  const challenge = req.query.mobile;
+  if (challenge !== undefined && (typeof challenge !== 'string' || !/^[a-f0-9]{64}$/.test(challenge)))
+    return res.status(400).json({ error: 'Invalid mobile sign-in request' });
+  const state = (challenge ? 'mobile-' + challenge + '-' : publicLogin ? 'shop-' : '') + randomBytes(32).toString('hex');
   res.cookie('google_state', state, { ...cookie, maxAge: 10 * 60_000 });
   passport.authenticate('google', { scope: ['email', 'profile'], session: false, state })(req, res, next);
 });
 
 router.get('/google/callback', throttle(20), (req, res, next) => {
-  const state = /(?:^|; )google_state=((?:shop-)?[a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
+  const state = /(?:^|; )google_state=((?:shop-|mobile-[a-f0-9]{64}-)?[a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
   res.clearCookie('google_state', cookie);
   if (!googleEnabled || !state || state !== req.query.state) return res.redirect(failed);
   const site = state.startsWith('shop-') ? process.env.PUBLIC_STOREFRONT_URL : CLIENT_URL;
   if (!site) return res.redirect(failed);
   passport.authenticate('google', { session: false }, (err, user) => {
+    if (state.startsWith('mobile-')) {
+      res.set('Cache-Control', 'no-store');
+      if (err || !user) return res.redirect(mobileCallback + '?error=google_failed');
+      return issueTicket(user, state.split('-')[1]).then(url => res.redirect(url)).catch(next);
+    }
     if (err || !user) return res.redirect(site + '/auth/callback?error=google_failed');
     res.set('Cache-Control', 'no-store').redirect(site + '/auth/callback#token=' + signToken(user._id,user.sessionVersion));
   })(req, res, next);

@@ -39,6 +39,7 @@ const orderSchema = new mongoose.Schema(
     firstDiscount:{type:Boolean,immutable:true},
     stockApplied:{type:Boolean,select:false},couponId:{type:mongoose.Schema.Types.ObjectId,select:false},couponClaim:{type:String,select:false},
     testPayment: {type:Boolean,select:false},
+    sellerUnread: { type: Boolean, select: false },
     paymentStatus: { type: String, enum: ['paid'] },
     paymentMethod: { type: String, enum: ['cod', 'razorpay','simulation','razorpay_test'] },
     viaWhatsApp: { type: Boolean, immutable: true },
@@ -97,6 +98,7 @@ orderSchema.set('toJSON', {
     for (const event of ret.statusHistory || []) delete event.changedBy;
     for(const k of ['stockApplied','couponId','couponClaim','testPayment'])delete ret[k];
     delete ret.requestHash;
+    delete ret.sellerUnread;
     delete ret.checkoutRequestId;
     delete ret.guestTrackingKey;
   },
