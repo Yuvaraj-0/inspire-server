@@ -183,9 +183,15 @@ export async function partnerCallback(req, res) {
   return back(changed.modifiedCount ? ticket : 'invalid');
 }
 
-export function partnerLink(storeId) {
+export async function partnerLink(storeId) {
   const config = partnerConfig();
-  return config && Link.findOne({ storeId, ...appScope(config) });
+  const row = config && await Link.findOne({ storeId, ...appScope(config) });
+  // Earlier OAuth grants predate connection IDs. Bind the confirmation to this exact
+  // grant without writing on reads. Reconnect always replaces it with a fresh nonce.
+  if (row && !row.connection && config.mode === 'test' && config.testStore === String(row.storeId)) {
+    row.connection = digest(JSON.stringify([row.id, row.createdAt, row.merchant, row.owner, row.storeId, row.clientId, row.mode]));
+  }
+  return row;
 }
 export async function partnerStatus(req, res) {
   const row = await partnerLink(req.store.id);
@@ -212,7 +218,8 @@ export async function setPartnerEnabled(row, enabled, decision, testOnly = false
     throw fail(409, 'Test checkout is unavailable. Refresh the payment status.');
   if (enabled && !testOnly && !decision?.ready) throw fail(409, 'Wait for Razorpay approval or reconnect your account.');
   const result = await Link.updateOne({ ...current(row), lockUntil: { $not: { $gt: new Date() } } }, {
-    $set: { enabled, testOnly, autoEnable: false, paused: !enabled, consentAt: enabled ? decision.checkedAt : null,
+    $set: { enabled, testOnly, ...(testOnly && { connection: row.connection }),
+      autoEnable: false, paused: !enabled, consentAt: enabled ? decision.checkedAt : null,
       access: enabled ? decision.access : null }, $inc: { __v: 1 },
   });
   if (!result.matchedCount) throw fail(409, 'Payment connection changed. Reload and try again.');

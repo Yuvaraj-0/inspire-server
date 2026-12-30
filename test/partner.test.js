@@ -459,7 +459,17 @@ test('one allowlisted test store can check OAuth, opt in and capture ₹1 withou
     assert.equal(initial.partner.testAvailable, false);
     process.env.RAZORPAY_PARTNER_TEST_STORE_ID = beta.id;
     await optIn(409);
+    // Match a pre-consent grant. The original enabled flag cannot authorize this flow.
+    await Link.updateOne({ storeId: alpha.id }, {
+      $unset: { connection: 1, startedAt: 1, consentAt: 1, access: 1, autoEnable: 1, testOnly: 1 },
+      $set: { enabled: true },
+    });
     process.env.RAZORPAY_PARTNER_TEST_STORE_ID = alpha.id;
+    await optIn(409);
+    const legacy = await settings(a);
+    assert.match(legacy.partner.connection, /^[a-f0-9]{64}$/);
+    assert.equal((await Link.findOne({ storeId: alpha.id })).connection, undefined);
+    initial.partner.connection = input.connection = legacy.partner.connection;
     await call(seller, null, input, 401, 'PUT');
     await call(seller, b, input, 503, 'PUT');
     await call(seller, a, { ...input, connection: 'stale' }, 409, 'PUT');
@@ -475,6 +485,7 @@ test('one allowlisted test store can check OAuth, opt in and capture ₹1 withou
     testAccessStatus = 200;
     await optIn(200);
     const result = await settings(a);
+    assert.equal((await Link.findOne({ storeId: alpha.id })).connection, input.connection);
     assert.equal(result.partner.status, 'awaiting_confirmation');
     assert.equal(result.partner.ready, false);
     assert.deepEqual(result.partner.verification, { kyc: null, bank: null, updatedAt: null });
