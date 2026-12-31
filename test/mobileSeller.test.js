@@ -49,12 +49,18 @@ async function call(url, token, status = 200, body) {
 
 test('native CORS is limited to account and store operations, with no ambient cookies', async () => {
   for (const origin of ['https://localhost', 'capacitor://localhost']) {
-    for (const url of [path, '/auth/login', '/auth/mobile/exchange', '/api/store/me', '/api/billing/plans']) {
+    for (const url of [path, '/api/seller/preferences', '/auth/login', '/auth/mobile/exchange', '/api/store/me', '/api/billing/plans']) {
       const res = await fetch(api + url, {method:'OPTIONS', headers: {origin,'Access-Control-Request-Method':'GET'}});
       assert.equal(res.status, 204);
       assert.equal(res.headers.get('access-control-allow-origin'), origin);
       assert.equal(res.headers.get('access-control-allow-credentials'), null);
     }
+    const banners = api + '/api/public/first-shop/premium/campaigns';
+    const preflight = await fetch(banners, { method:'OPTIONS', headers:{origin,'Access-Control-Request-Method':'GET'} });
+    assert.equal(preflight.headers.get('access-control-allow-methods'), 'GET');
+    assert.equal((await fetch(banners, {headers:{origin}})).headers.get('access-control-allow-origin'), origin);
+    assert.equal((await fetch(banners, {method:'POST',headers:{origin}})).status, 403);
+    assert.equal((await fetch(banners + '/other', {headers:{origin}})).status, 403);
     assert.equal((await fetch(api + '/api/super-admin', { headers: { origin } })).status, 403);
   }
   await call(path, null, 401);

@@ -70,7 +70,12 @@ app.use(cors((req, done) => {
   const origin = req.get('origin');
   if (!origin || origin === clientOrigin) return done(null, { origin: true, credentials: true });
   // Packaged seller apps use bearer authentication and never share browser cookies.
-  if (['https://localhost', 'capacitor://localhost'].includes(origin) &&
+  const sellerApp = ['https://localhost', 'capacitor://localhost'].includes(origin);
+  // The draft preview displays only currently visible public banners.
+  if (sellerApp && ['GET', 'OPTIONS'].includes(req.method) &&
+      /^\/api\/public\/[a-z0-9-]{3,30}\/premium\/campaigns$/.test(req.path))
+    return done(null, { origin, credentials: false, methods: ['GET'], allowedHeaders: ['Content-Type', 'Authorization'] });
+  if (sellerApp &&
       /^\/(?:auth\/(?:login|register|me|providers|email\/(?:config|request|confirm)|mobile\/exchange)$|api\/(?:seller|store|billing)(?:\/|$))/.test(req.path))
     return done(null, { origin, credentials: false, allowedHeaders: ['Content-Type', 'Authorization'] });
   // A seller domain only gets its public store. Authentication stays on the platform origin.
@@ -107,6 +112,8 @@ app.get('/api/domains/resolve/:host',resolveDomain);
 app.use('/api/public', publicStore);
 app.use('/api/billing', billingRoutes);
 app.use('/api/store', storeRoutes);
+import sellerPreferences from './routes/sellerPreferences.js';
+app.use('/api/seller/preferences', protect, sellerPreferences);
 app.use('/api/seller', protect, getMyStore, (req, res, next) => {
   if (['storeId', 'ownerId'].some(key => Object.hasOwn(req.query, key) || Object.hasOwn(req.body || {}, key))) {
     return res.status(400).json({ error: 'Store ownership is determined by your account' });

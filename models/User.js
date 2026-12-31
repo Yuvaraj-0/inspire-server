@@ -6,6 +6,7 @@ const userSchema = new mongoose.Schema(
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     password: { type: String, minlength: 6 }, // ← remove required (Google users have no password)
     suspended: Boolean,
+    sellerHelpEnabled: { type: Boolean, select: false },
     sessionVersion: {type:Number, default:0},
     platformRole: {type:String, enum:['owner','support','finance','analyst']},
     platformFactor: {type:String,select:false},
