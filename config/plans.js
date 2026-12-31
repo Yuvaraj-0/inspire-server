@@ -9,7 +9,7 @@ const basic = {
 };
 const premium = {
   ...basic, id: 'premium', name: 'Premium', price: 699, productLimit: null,
-  features: { ...basic.features, templateAccess: 'all', premiumTools: true },
+  features: { ...basic.features, templateAccess: 'all', premiumTools: true, personalizedProducts: true },
 };
 
 export const plans = { free, basic, premium };

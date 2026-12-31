@@ -1,8 +1,10 @@
+import {configureProduct} from '../models/Personalization.js';
+import { productRule } from '../models/ReturnPolicy.js';
 import Product from '../models/Product.js';
 import { uploadImage, deleteImage } from '../config/cloudinary.js';
 import { fail, insertProduct } from '../middleware/tenant.js';
 
-const editable = new Set(['name', 'category', 'description', 'basePrice', 'variants', 'existingImages', 'images']);
+const editable = new Set(['personalization','returnRule','name', 'category', 'description', 'basePrice', 'variants', 'existingImages', 'images']);
 
 function allImages(product) {
   return [...product.images, ...product.variants.flatMap(v => v.images)];
@@ -30,6 +32,11 @@ export async function getAllProducts(req, res) {
 function productFields(body, product, files) {
   if (!body || Object.keys(body).some(key => !editable.has(key))) throw fail(400, 'Invalid product fields');
   const { variants, existingImages, images, ...fields } = body;
+  if ('returnRule' in fields) {
+    try {
+      fields.returnRule = productRule.parse(typeof fields.returnRule === 'string' ? JSON.parse(fields.returnRule) : fields.returnRule);
+    } catch { throw fail(400, 'Check the product return options and use windows of 1–365 days.'); }
+  }
   const numeric = value => typeof value === 'number' || (typeof value === 'string' && value.trim() !== '');
   if ('basePrice' in fields && !numeric(fields.basePrice)) throw fail(400, 'Invalid base price');
   if (['name', 'category', 'description'].some(key => key in fields && typeof fields[key] !== 'string')) {
@@ -42,6 +49,16 @@ function productFields(body, product, files) {
       throw fail(400, 'Invalid variants');
     }
     for (const variant of fields.variants) {
+      // The multipart editor sends labels. Preserve inventory identity for unchanged options.
+      const existing = product?.variants.find(row => row.color === variant.color);
+      delete variant._id;
+      if (existing) variant._id = existing._id;
+      if (Array.isArray(variant.sizes)) for (const size of variant.sizes) {
+        if (!size || typeof size !== 'object') continue;
+        const original = existing?.sizes.find(row => row.size === size.size);
+        delete size._id;
+        if (original) size._id = original._id;
+      }
       if (variant.sizes !== undefined && (!Array.isArray(variant.sizes) || variant.sizes.some(size =>
         !size || !numeric(size.price) || (size.stock !== undefined && !numeric(size.stock))))) {
         throw fail(400, 'Invalid variant price or stock');
@@ -67,6 +84,7 @@ export async function writeProduct(req, res) {
   const storeId = req.store._id;
   const files = Object.values(req.files || {}).flat();
   const fields = productFields(req.body, previous, files);
+  if('personalization' in fields)fields.personalization=await configureProduct(req,fields.personalization,previous);
   const draft = previous || new Product({ storeId });
   draft.set(fields);
   await draft.validate();

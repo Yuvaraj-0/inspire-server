@@ -88,7 +88,12 @@ export async function refundEvent(event, mode, provider, storeId) {
     await incident('refund:' + source + ':' + refund.id, 'unmatched-refund', refund.id, storeId);
     throw fail(409, 'Original payment missing. Retry reconciliation');
   }
-  const verified = await provider.refunds.fetch(refund.id);
+  let verified;
+  try { verified = await provider.refunds.fetch(refund.id); }
+  catch { throw fail(503,'Refund verification unavailable. Retry the provider event.'); }
+  if (storeId && event.event==='refund.failed' && verified.status==='failed' && verified.id===refund.id &&
+    verified.payment_id===capture.payment && verified.currency==='INR' && verified.amount===refund.amount &&
+    verified.amount>0 && verified.amount<=capture.amount) return verified;
   if (
     verified.id !== refund.id ||
     verified.payment_id !== capture.payment ||
@@ -102,6 +107,7 @@ export async function refundEvent(event, mode, provider, storeId) {
     mode,
     source,
     kind: 'refund',
+    ...(storeId && valid(verified.notes?.returnCaseId) && { returnCaseId: verified.notes.returnCaseId }),
     reference: refund.id,
     payment: capture.payment,
     subscription: capture.subscription,
@@ -112,4 +118,5 @@ export async function refundEvent(event, mode, provider, storeId) {
     at: new Date((event.created_at || verified.created_at) * 1000),
   });
   await Incident.updateOne({ key: 'refund:' + source + ':' + refund.id }, { $set: { status: 'resolved' } });
+  return verified;
 }

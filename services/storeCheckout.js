@@ -1,3 +1,4 @@
+import { termsAtCheckout } from './returnTerms.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { fail } from '../middleware/tenant.js';
@@ -72,8 +73,10 @@ export function matchesLegacyRequest(input, lines, hash) {
   return digest([address, lines]) === hash;
 }
 
-export async function checkoutQuote(lines, storeId) {
-  const items = await priceItems(lines, storeId, { checkStock: true });
+export async function checkoutQuote(lines, storeId,req) {
+  const terms = [];
+  const items = await priceItems(lines, storeId, { checkStock: true, terms,req });
+  const returnTerms = await termsAtCheckout(storeId, terms);
   let cents = 0;
   for (const item of items) {
     const amount = Math.round(item.price * 100) * item.quantity;
@@ -81,5 +84,7 @@ export async function checkoutQuote(lines, storeId) {
     item.lineAmount = amount / 100;
   }
   if (!Number.isSafeInteger(cents) || cents < 0) throw fail(400, 'Invalid order total');
-  return { items, totalAmount: cents / 100, quoteId: digest([storeId, items]) };
+  const fingerprint=returnTerms.policy||returnTerms.text ? [storeId, items, returnTerms] : [storeId, items];
+  if(items.some(i=>i.designId))fingerprint.push(items.map(i=>i.designDigest));
+  return {items,returnTerms,totalAmount:cents/100,quoteId:digest(fingerprint)};
 }

@@ -28,6 +28,7 @@ const sections = {
     'tickets',
     'reviews',
     'announcements',
+    'guides',
     'operations',
     'staff',
     'audit',

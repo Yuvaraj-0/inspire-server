@@ -1,3 +1,5 @@
+import {cleanDesigns} from './designs.js';
+import {releaseDesigns} from './inventory.js';
 import { randomBytes, createHash } from 'node:crypto';
 import mongoose from 'mongoose';
 import { checkOperations } from './operations.js';
@@ -86,6 +88,7 @@ export async function maintain() {
   for (const row of expired) {
     const result = await StorePayment.updateOne({ _id: row.id, state: 'pending' },
       { $set: { state: 'expired' }, $unset: { 'snapshot.deliveryPin': 1 } });
+    if(result.modifiedCount)await releaseDesigns(row);
     if (result.modifiedCount) await settleCoupon(row.storeId, row.snapshot.couponId, row.request, false);
   }
   for (const row of await StorePayment.find({
@@ -105,6 +108,7 @@ export async function maintain() {
       .limit(50))
       await sendReminder(row);
   }
+  await cleanDesigns();
   await processBroadcasts();
   await verifyPendingDomains();
 }

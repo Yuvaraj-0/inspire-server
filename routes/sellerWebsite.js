@@ -15,7 +15,7 @@ router.use((req, res, next) => {
 
 async function load(store) {
   const [record, { tier: plan }] = await Promise.all([
-    StoreContent.findOne({ storeId: store._id }).select('draft revision updatedAt lastPublishedAt published.template published.fallbackTemplate').lean(),
+    StoreContent.findOne({ storeId: store._id }).select('draft revision updatedAt lastPublishedAt published.template published.fallbackTemplate published.returns').lean(),
     planFor(store.ownerId),
   ]);
   return { record, plan };
@@ -44,6 +44,8 @@ async function save(req, res, publish) {
   const { record, plan } = await load(req.store);
   if (revision !== (record?.revision ?? 0)) throw conflict();
   const draft = await prepareDraft(storeId, record, plan, changes ?? {});
+  if (publish && draft.returns.configured && !(draft.policies.returnPolicy.enabled && draft.policies.returnPolicy.content.trim()))
+    throw fail(400, 'Enable Returns and add the policy text before publishing return settings.');
   const fields = publish ? { draft, published: draft, lastPublishedAt: new Date() } : { draft };
   try {
     // The unique store index protects concurrent first saves. The revision

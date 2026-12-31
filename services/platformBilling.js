@@ -10,7 +10,8 @@ export function billingConfig() {
       key: e.RAZOR_LIVE_KEY_ID,
       secret: e.RAZOR_LIVE_SECRET,
       webhook: e.RAZOR_LIVE_WEBHOOK_SECRET,
-      account: e.RAZOR_LIVE_ACCOUNT,
+      // The dashboard's copy-MID action can omit the webhook account prefix.
+      account: e.RAZOR_LIVE_ACCOUNT?.trim() ? 'acc_' + e.RAZOR_LIVE_ACCOUNT.trim().replace(/^acc_/, '') : undefined,
     };
   if (e.NODE_ENV === 'production' || e.BILLING_MODE === 'off') return { mode: 'off' };
   return {

@@ -64,12 +64,14 @@ export function validateHost(e = process.env) {
   if (e.BILLING_MODE === 'live') {
     if (
       e.NODE_ENV !== 'production' ||
-      !e.RAZOR_LIVE_KEY_ID?.startsWith('rzp_live_') ||
-      !e.RAZOR_LIVE_SECRET ||
-      !e.RAZOR_LIVE_WEBHOOK_SECRET ||
-      !e.RAZOR_LIVE_ACCOUNT ||
-      !e.RAZOR_BASIC_PLAN_ID ||
-      !e.RAZOR_PREMIUM_PLAN_ID ||
+      /^inspire_staging$/i.test(e.EXPECTED_DATABASE) ||
+      !/^rzp_live_[a-zA-Z0-9]+$/.test(e.RAZOR_LIVE_KEY_ID || '') ||
+      !e.RAZOR_LIVE_SECRET?.trim() ||
+      !e.RAZOR_LIVE_WEBHOOK_SECRET?.trim() ||
+      e.RAZOR_LIVE_SECRET === e.RAZOR_LIVE_WEBHOOK_SECRET ||
+      !/^(?:acc_)?[A-Za-z0-9]{8,40}$/.test(e.RAZOR_LIVE_ACCOUNT || '') ||
+      !/^plan_[A-Za-z0-9]+$/.test(e.RAZOR_BASIC_PLAN_ID || '') ||
+      !/^plan_[A-Za-z0-9]+$/.test(e.RAZOR_PREMIUM_PLAN_ID || '') ||
       e.RAZOR_PREMIUM_PLAN_ID === e.RAZOR_BASIC_PLAN_ID
     )
       reject('BILLING_MODE');

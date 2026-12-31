@@ -26,6 +26,8 @@ const customer = new mongoose.Schema(
     avatar: String,
     avatarKey: String,
     addresses: [address],
+    // A saved guest shipment grants the same limited view as its private tracking link.
+    savedShipments: { type: [mongoose.Schema.Types.ObjectId], select: false, default: undefined },
   },
   { optimisticConcurrency: true, strict: 'throw', timestamps: true },
 );

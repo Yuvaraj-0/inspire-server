@@ -240,3 +240,40 @@ test('WhatsApp checkout, private guest tracking and manual dispatch across plans
   await api(seller+'/ship',a.token,'PUT',{...fields,trackingNumber:'replacement'},409);
   assert.equal((await track()).shipping.trackingNumber,fields.trackingNumber);
 });
+
+test('saving a guest receipt adds tracking only, scoped to the signed-in account and store', async () => {
+  const guest = await person('bookmarks', randomUUID());
+  const prefix = '/api/public/alpha';
+  const items = [{productId: product.id, quantity: 1}];
+  const {quoteId} = await api(prefix + '/checkout/quote', null, 'POST', {items});
+  const receipt = await api(prefix + '/orders', null, 'POST', {
+    items, quoteId, requestId: randomUUID(), delivery:{...address, email: guest.user.email},
+  }, 201);
+  const path = '/orders/' + receipt.orderId;
+  const tracking = path + '/tracking';
+  const proof = {key:receipt.guestTrackingKey};
+  assert.ok(proof.key);
+  await api(account + tracking, null, 'PUT', proof, 401);
+  await api(account + tracking, guest.token, 'GET', undefined, 404);
+  await api(account + tracking, guest.token, 'PUT', {...proof,userId:second.user.id}, 400);
+  await api(account + tracking, guest.token, 'PUT', {key:'f'.repeat(48)}, 404);
+  await api(other + tracking, guest.token, 'PUT', proof, 404);
+  for(let i=0;i<2;i++) await api(account + tracking, guest.token, 'PUT', proof);
+  const home = await api(account, guest.token);
+  assert.equal(home.total, 1);
+  assert.equal(home.recent[0].trackingOnly, true);
+  const list = await api(account + '/orders', guest.token);
+  assert.equal(list.orders.length, 1);
+  assert.equal(list.orders[0].id, receipt.orderId);
+  assert.equal((await api(account + '/orders?search=Blue', guest.token)).orders.length, 0);
+  assert.equal((await api(account + '/orders?search=' + receipt.orderId, guest.token)).orders.length, 1);
+  const saved = await api(account + tracking, guest.token);
+  assert.equal(saved.trackingOnly, true);
+  assert.equal(saved.status,'pending');
+  assert.doesNotMatch(JSON.stringify([list,saved,home]),/customer|items|address|userId|storeId|TrackingKey|payment|totalAmount|returnAuth/);
+  await api(account + tracking, second.token, 'GET', undefined, 404);
+  await api(other + tracking, guest.token, 'GET', undefined, 404);
+  await api(account + path, guest.token, 'GET', undefined, 404);
+  await api(prefix + tracking,null,'POST',proof);
+  assert.equal((await Order.findById(receipt.orderId)).userId,null);
+});

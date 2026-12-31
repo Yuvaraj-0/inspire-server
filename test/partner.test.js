@@ -359,7 +359,21 @@ for (const env of ['test', 'live']) test(env + ' checkout verifies merchant capt
   assert.equal((await call(seller, a)).partner.lastOrder, null);
   const root = '/api/public/alpha';
   const items = [{ productId: product.id, color: 'Red', size: 'M', quantity: 1 }];
+  // Exercise a private guest design through the fake partner's capture and replay.
+  // The other pass still checks a standard purchase with the same variant.
   const headers = {};
+  if (env === 'test') {
+    headers['X-Design-Key'] = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
+    const updated = await call('/api/seller/products/' + product.id, a, { personalization: {
+      mode: 'optional', title: 'Print', fields: [{ id: 'letters', label: 'Initials', type: 'text', required: true }],
+    } }, 200, 'PUT');
+    const url = root + '/products/' + product.id + '/designs';
+    const draft = await call(url, null, { version: updated.personalization.version }, 201, 'POST', headers);
+    const saved = await call(url + '/' + draft.id + '/save', null, {
+      revision: 0, answers: { letters: 'AZ' }, variantPrice: 150, color: 'Red', size: 'M', confirmed: true,
+    }, 200, 'POST', headers);
+    Object.assign(items[0], { designId: saved.id, designRevision: saved.revision });
+  }
   const { quoteId } = await call(root + '/checkout/quote', null, { items }, 200, 'POST', headers);
   const requestId = randomUUID();
   const input = { requestId, delivery, items, quoteId, amount: 1, mode: method };
@@ -408,6 +422,11 @@ for (const env of ['test', 'live']) test(env + ' checkout verifies merchant capt
   await notify(event);
   assert.equal(receipt.paymentMethod, method);
   const order = await Order.findById(receipt.orderId).select('+testPayment');
+  if (env === 'test') {
+    const job = await call('/api/seller/orders/' + order.id + '/items/' + order.items[0].id + '/design', a);
+    assert.equal(job.answers.letters, 'AZ');
+    assert.equal(job.history.length, 1);
+  }
   await Store.updateOne({ _id: alpha.id }, { manualPlan: 'premium' });
   assert.equal((await call(seller, a)).partner.lastOrder, order.id);
   assert.equal((await call(seller, b)).partner.lastOrder, null);
@@ -416,10 +435,44 @@ for (const env of ['test', 'live']) test(env + ' checkout verifies merchant capt
   if (env === 'live') assert.equal(order.paymentStatus, 'paid');
   assert.equal(await Order.countDocuments({ storeId: alpha.id, paymentMethod: method }), 1);
   assert.equal((await Product.findById(product.id)).variants[0].sizes[0].stock, env === 'test' ? 4 : 3);
-  await notify({ event: 'refund.processed', account_id: merchant, payload: { refund: { entity: refund } } });
+  await call('/api/seller/orders/'+order.id+'/status',a,{status:'delivered'},200,'PUT');
+  const returns='/api/seller/returns/orders/'+order.id;
+  const created=await call(returns,a,{verified:true,lineId:order.items[0].id,requestId:randomUUID(),quantity:1,
+    remedy:'refund',reason:'missing',message:'Seller verified buyer and missing item'});
+  const casePath=returns+'/'+created.cases[0].id;
+  await call(casePath+'/approve',a,{version:1,requestId:randomUUID(),quantity:1,returnless:true,message:'Item missing.'});
+  await call(casePath+'/refund',a,{version:2,requestId:randomUUID(),method:'Cash',last4:'3456',repaid:true,collected:true},409);
+  const pending=await call(casePath+'/track',a,{version:2,requestId:randomUUID(),reference:'rfnd_123'});
+  assert.equal(pending.cases[0].paid,0);
+  const eventForRefund=()=>({event:'refund.'+refund.status,account_id:merchant,payload:{refund:{entity:refund}}});
+  await notify({...eventForRefund(),account_id:'acc_Missing'},403);
+  refund.unavailable=true;
+  await notify(eventForRefund(),503);
+  delete refund.unavailable;
+  assert.equal((await call(returns,a)).cases[0].status,'waiting');
+  refund.status='failed';
+  await notify(eventForRefund());
+  assert.equal((await call(returns,a)).cases[0].status,'failed');
+  refund.status='processed';
+  await Promise.all([notify(eventForRefund()),notify(eventForRefund())]);
+  const partial=(await call(returns,a)).cases[0];
+  assert.equal(partial.status,'partial');
+  assert.equal(partial.paid,500);
   const ledger = { source: 'merchant', mode: env === 'live' ? 'live' : 'sandbox', storeId: alpha.id };
   assert.equal(await Ledger.countDocuments({ ...ledger, kind: 'capture' }), 1);
   assert.equal(await Ledger.countDocuments({ ...ledger, kind: 'refund' }), 1);
+  Object.assign(refund,{id:'rfnd_more',amount:14500,notes:env==='test'?{returnCaseId:partial.id}:{}});
+  await notify(eventForRefund());
+  if(env==='live'){
+    assert.equal((await call(returns,a)).cases[0].status,'partial');
+    await call(casePath+'/track',a,{version:partial.version,requestId:randomUUID(),reference:refund.id});
+  }
+  const settled=(await call(returns,a)).cases[0];
+  assert.equal(settled.status,'refunded');
+  assert.equal(settled.paid,15000);
+  Object.assign(refund,{id:'rfnd_123',amount:500,notes:{}});
+  await notify(eventForRefund());
+  assert.equal((await call(returns,a)).cases[0].paid,15000);
   await call(disconnect, a, null, 200, 'DELETE');
   await Store.updateOne({ _id: alpha.id }, { manualPlan: 'premium' });
   assert.equal((await call(seller, a)).partner.lastOrder, null);

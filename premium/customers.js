@@ -76,7 +76,7 @@ export function customers(shop, seller) {
         .strict(),
       req.body,
     );
-    const quote = items.length ? await checkoutQuote(combineLines(items), req.store.id) : null;
+    const quote = items.length ? await checkoutQuote(combineLines(items), req.store.id,req) : null;
     const current = await Recovery.findOne({ ...own(req), demo: developmentPlansEnabled() ? true : { $ne: true } });
     if (activity && (!current?.consent || (current.state === 'recovered' && !quote)))
       return res.json({ ok: true });
@@ -117,14 +117,14 @@ export function customers(shop, seller) {
         state: {$in:['previewed','sent']},
       }),
     );
-    const q = await checkoutQuote(combineLines(row.items), req.store.id);
+    const q = await checkoutQuote(combineLines(row.items), req.store.id,req);
     found(
       await Recovery.findOneAndUpdate(
         { ...own(req), token, state: {$in:['previewed','sent']}, consent: true },
         { $set: { state: 'restored' }, $unset: { token: 1 } },
       ),
     );
-    res.json(q);
+    res.json({items:q.items,totalAmount:q.totalAmount,quoteId:q.quoteId});
   });
   seller.get('/recovery', async (req, res) => {
     const p = await preferences.findOne(scope(req));

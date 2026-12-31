@@ -1,3 +1,4 @@
+import { termsAtCheckout } from '../services/returnTerms.js';
 import {serial,persistOrder} from '../services/inventory.js';
 import { Router } from 'express';
 import crypto from 'crypto';
@@ -40,10 +41,12 @@ router.post('/checkout', protect, legacyStore, async (req, res) => {
         !['name', 'address', 'city', 'pincode'].every(key => address[key]?.trim()) ||
         !phone(address.phone1) || (address.phone2 && !phone(address.phone2))) throw fail(400, 'Invalid delivery details');
   }
-  const items = await priceItems(req.body?.items, req.store._id,{checkStock:true});
+  const terms=[];
+  const items = await priceItems(req.body?.items, req.store._id,{checkStock:true,terms});
   const amount = items.reduce((sum, i) => sum + Math.round(i.price * 100) * i.quantity, 0);
   if (!Number.isSafeInteger(amount) || amount <= 0) throw fail(400, 'Invalid order amount');
   const intent = new CheckoutIntent({
+    returnTerms: await termsAtCheckout(req.store._id,terms),
     storeId: req.store._id, userId: req.user._id, items, totalAmount: amount / 100, address: req.body.addressDetails,
   });
   await intent.validate();
@@ -64,14 +67,14 @@ router.post('/verify-payment', protect, legacyStore, async (req, res) => {
     throw fail(400, 'Payment verification failed');
   }
   const scope = { userId: req.user._id, storeId: req.store._id, razorpayOrderId: razorpay_order_id };
-  const intent = await CheckoutIntent.findOne(scope);
+  const intent = await CheckoutIntent.findOne(scope).select('+returnTerms');
   if (!intent) throw fail(404, 'Checkout not found');
   // A retry uses the same MongoDB ID and immutable purchase snapshot.
   {
     const charge=await getRazorpay().payments.fetch(razorpay_payment_id);
     if(charge?.id!==razorpay_payment_id||charge.order_id!==razorpay_order_id||charge.status!=='captured'||charge.currency!=='INR'||Number(charge.amount)!==Math.round(intent.totalAmount*100))throw fail(409,'Payment is not captured');
   }
-  const result = await serial(scope.storeId,()=>persistOrder({ _id:intent._id,...scope,items:intent.items,totalAmount:intent.totalAmount,address:intent.address,
+  const result = await serial(scope.storeId,()=>persistOrder({ _id:intent._id,...scope,returnTerms:intent.returnTerms,items:intent.items,totalAmount:intent.totalAmount,address:intent.address,
       status:'paid',paymentStatus:'paid',testPayment:true,paymentMethod:'razorpay',statusHistory:[{status:'paid'}],paymentId:razorpay_payment_id }));
   if (result.created) await Cart.findOneAndUpdate({ userId: req.user._id }, { items: [] });
   res.json({ success: true, order: result.order });

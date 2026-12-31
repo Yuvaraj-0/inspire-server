@@ -67,15 +67,16 @@ router.get('/me', async (req, res) => {
   const [state, productCount] = await Promise.all([planFor(req.user._id, list), Product.countDocuments({ storeId: req.store._id })]);
   const selfService = state.status !== 'manual';
   const checkout = selfService && ready();
+  const billingMode = billingConfig().mode;
   const pending = pendingUpgrade(state.status);
   const offers = list.items.filter(p => p.listed || p.id === state.plan || (pending && p.id === state.requestedTier))
     .map(p => {
       const resume = pending && p.id === state.requestedTier;
       return { id: p.id, name: p.name, tier: p.tier, productLimit: p.productLimit, features: plans[p.tier].features,
         price: resume ? state.subscriptionPrice : p.price,
-        checkout: checkout && (resume || !!(p.listed && providerFor(p, billingConfig().mode))) };
+        checkout: checkout && (resume || !!(p.listed && providerFor(p, billingMode))) };
     });
-  res.set('Cache-Control','no-store').json({ ...state, plans: offers, revision: list.revision,
+  res.set('Cache-Control','no-store').json({ ...state, billingMode, plans: offers, revision: list.revision,
     basicCheckout: offers.find(p => p.id === 'basic').checkout,
     premiumCheckout: offers.find(p => p.id === 'premium').checkout,
     developmentSwitching: selfService && developmentPlansEnabled(), productCount, pending: pendingUpgrade(state.status),

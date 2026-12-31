@@ -24,6 +24,8 @@ const productSchema = new mongoose.Schema({
   category: { type: String, required: true, lowercase: true, trim: true },
   description: { type: String, default: '' },
   basePrice: money,
+  personalization: mongoose.Schema.Types.Mixed,
+  returnRule: mongoose.Schema.Types.Mixed,
 
   images: [String],
   variants: [ColorVariantSchema]

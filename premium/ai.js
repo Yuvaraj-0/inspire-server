@@ -22,7 +22,7 @@ const fields = z
     version: z.number().int().min(0).max(9999),
   })
   .strict();
-const limit = () => Math.max(1, Math.min(500, Math.floor(+process.env.AI_DAILY_LIMIT || 30)));
+export const dailyAiLimit = () => Math.max(1, Math.min(500, Math.floor(+process.env.AI_DAILY_LIMIT || 30)));
 const day = () => new Date().toISOString().slice(0, 10);
 async function sample(i, req) {
   const tamil = i.language === 'Tamil';
@@ -103,15 +103,21 @@ async function sample(i, req) {
   ];
 }
 export function aiEnabled(){
- return developmentPlansEnabled()||!!(process.env.AI_ENABLED==='true'&&process.env.OPENAI_API_KEY&&process.env.OPENAI_MODEL);
+ return developmentPlansEnabled()||providerEnabled();
 }
 async function generate(input,req){
  if(developmentPlansEnabled()||input.tool==='Insights')return (await sample(input,req)).filter(Boolean).join('\n');
  if(/(?:@|\b\d{9,}\b|https?:\/\/)/i.test(JSON.stringify(input)))throw fail(400,'Remove contact details and links from this prompt');
+ return requestText('Write plain text storefront copy in the requested language and tone using only the supplied product facts. Do not add prices, links or unverified claims.', input);
+}
+export function providerEnabled(){
+ return !!(process.env.AI_ENABLED==='true'&&process.env.OPENAI_API_KEY&&process.env.OPENAI_MODEL);
+}
+export async function requestText(instructions, input){
  const response=await fetch('https://api.openai.com/v1/responses',{method:'POST',signal:AbortSignal.timeout(18000),
  headers:{'Content-Type':'application/json',Authorization:'Bearer '+process.env.OPENAI_API_KEY},
  body:JSON.stringify({model:process.env.OPENAI_MODEL,store:false,max_output_tokens:600,
- instructions:'Write plain text storefront copy in the requested language and tone using only the supplied product facts. Do not add prices, links or unverified claims.',
+ instructions,
  input:JSON.stringify(input)})});
  if(!response.ok)throw fail(503,'Writing service unavailable');
  const result=await response.json();
@@ -121,7 +127,7 @@ export function studio(seller) {
   seller.get('/ai', async (req, res) =>
     res.json({
       preview: developmentPlansEnabled(), enabled:aiEnabled(),
-      limit: limit(),
+      limit: dailyAiLimit(),
       used: await History.countDocuments({ ...scope(req), day: day() }),
       rows: await History.find({...scope(req),output:{$exists:true}}).sort({ createdAt: -1 }).limit(30),
     }),
@@ -133,7 +139,7 @@ export function studio(seller) {
       if(!aiEnabled())throw fail(503,'No AI provider enabled');
       const input=read(fields,req.body);
       const filter={...scope(req),day:day()};
-      for(let slot=0;slot<limit();slot++){
+      for(let slot=0;slot<dailyAiLimit();slot++){
         let draft;
         try{draft=await History.create({...filter,slot,tool:input.tool})}
         catch(err){if(err.code===11000)continue;throw err}

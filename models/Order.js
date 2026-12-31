@@ -4,6 +4,10 @@ const orderSchema = new mongoose.Schema(
   {
     storeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Store', index: true, required: true, immutable: true },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    returnTerms: { type: mongoose.Schema.Types.Mixed, immutable:true, select:false },
+    returnAuth: { type: mongoose.Schema.Types.Mixed, select:false },
+    returnCases: { type: [mongoose.Schema.Types.Mixed], default:undefined, select:false },
+    returnRevision: { type:Number, select:false },
     checkoutType: { type: String, enum: ['guest', 'authenticated'] },
     // Only the owning seller's individual order view explicitly selects this.
     deliveryPin: {
@@ -24,6 +28,7 @@ const orderSchema = new mongoose.Schema(
     },
     items: [
       {
+        designId:String,designRevision:Number,variantPrice:Number,
         productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product' },
         name: String,
         price: Number,
@@ -96,7 +101,7 @@ orderSchema.set('toJSON', {
     delete ret._id;
     delete ret.__v;
     for (const event of ret.statusHistory || []) delete event.changedBy;
-    for(const k of ['stockApplied','couponId','couponClaim','testPayment'])delete ret[k];
+    for(const k of ['returnTerms','returnAuth','returnCases','returnRevision','stockApplied','couponId','couponClaim','testPayment'])delete ret[k];
     delete ret.requestHash;
     delete ret.sellerUnread;
     delete ret.checkoutRequestId;

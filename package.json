@@ -6,6 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "billing:live": "node scripts/live-billing.mjs",
+    "push:keys": "node scripts/push-keys.mjs",
     "preview:local": "node --import ./scripts/local-preview.mjs server.js",
     "test": "node --test test/*.test.js"
   },
@@ -35,6 +37,7 @@
     "sharp": "^0.35.6",
     "tldts": "7.6.10",
     "twilio": "^6.4.0",
+    "web-push": "^4.0.0",
     "zod": "^4.6.7"
   }
 }

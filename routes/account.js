@@ -1,3 +1,4 @@
+import {casesFor} from './returns.js';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
@@ -19,6 +20,7 @@ router.use(protect, (req, res, next) => {
 });
 
 marketingPreferences(router);
+router.use('/orders/:orderId/returns',casesFor('buyer'));
 
 function parse(schema, input) {
   const result = schema.safeParse(input);
@@ -176,7 +178,8 @@ function orderView(order, detail = false) {
       status === 'paid' ||
       order.statusHistory?.some((e) => e.status === 'paid') ||
       false,
-    items: items.map(({ productId, name, color, size, quantity, price, image, lineAmount }) => ({
+    items: items.map(({ _id:lineId, designId, productId, name, color, size, quantity, price, image, lineAmount }) => ({
+      ...(detail && { lineId }), ...(designId && {personalized:true}),
       productId,
       name,
       color,
@@ -218,16 +221,40 @@ function orderView(order, detail = false) {
   }
   return data;
 }
+// Bookmark tracking only. A receipt must never transfer ownership of a guest
+// order, unlock its address, or authorize returns or personalized downloads.
+const guest = { checkoutType: 'guest', userId: null };
+const shipment = (o) => ({
+  id: String(o._id), trackingOnly: true, status: o.status, createdAt: o.createdAt, updatedAt: o.updatedAt,
+});
+const card = (o) => o.userId ? orderView(o) : shipment(o);
+async function visibleOrders(req) {
+  const { savedShipments = [] } = await Customer.findOne(scope(req)).select('savedShipments').lean() || {};
+  if (!savedShipments.length) return scope(req);
+  return { storeId: req.store._id, $and: [{ $or: [
+    { userId: req.user._id }, { ...guest, _id: { $in: savedShipments } },
+  ] }] };
+}
+router.put('/orders/:id/tracking', async (req, res) => {
+  const { id } = req.params;
+  const { key } = parse(z.object({key:z.string().regex(/^[a-f0-9]{48}$/)}).strict(), req.body);
+  if (!/^[a-f0-9]{24}$/.test(id) || !await Order.exists({
+    storeId: req.store._id, _id: id, ...guest, guestTrackingKey: key,
+  })) throw fail(404, 'Tracking unavailable');
+  await Customer.updateOne(scope(req), { $addToSet: { savedShipments: id } }, { upsert: true });
+  res.json({ saved: true });
+});
+
 const active = { $nin: ['delivered', 'cancelled'] };
 router.get('/', async (req, res) => {
-  const filter = scope(req);
+  const filter = await visibleOrders(req);
   const [total, open, delivered, recent] = await Promise.all([
     Order.countDocuments(filter),
     Order.countDocuments({ ...filter, status: active }),
     Order.countDocuments({ ...filter, status: 'delivered' }),
-    Order.find(filter).sort({ createdAt: -1 }).limit(3).select(summary).lean(),
+    Order.find(filter).sort({ createdAt: -1 }).limit(3).select(summary + ' userId').lean(),
   ]);
-  res.json({ total, active: open, delivered, recent: recent.map((o) => orderView(o)) });
+  res.json({ total, active: open, delivered, recent: recent.map(card) });
 });
 
 router.get('/orders', async (req, res) => {
@@ -244,12 +271,12 @@ router.get('/orders', async (req, res) => {
       .strict(),
     req.query,
   );
-  const filter = scope(req);
+  const filter = await visibleOrders(req);
   if (status) filter.status = status === 'active' ? active : status;
   if (from && until) filter.createdAt = { $gte: new Date(from), $lt: new Date(until) };
   if (search) {
     const number = search.replace(/^#/, '');
-    filter.$or = [{ 'items.name': new RegExp(search.replace(/[.*+?^$()|[\]\\]/g, '\\$&'), 'i') }];
+    filter.$or = [{ userId: req.user._id, 'items.name': new RegExp(search.replace(/[.*+?^$()|[\]\\]/g, '\\$&'), 'i') }];
     if (/^[a-f0-9]{1,24}$/i.test(number))
       filter.$or.push({
         $expr: { $regexMatch: { input: { $toString: '$_id' }, regex: number.toLowerCase() } },
@@ -257,17 +284,24 @@ router.get('/orders', async (req, res) => {
   }
   const direction = sort === 'oldest' ? 1 : -1;
   const orders = await Order.find(filter)
-    .select(summary)
+    .select(summary + " userId")
     .sort({ createdAt: direction, _id: direction })
     .skip((page - 1) * 6)
     .limit(7)
     .lean();
-  res.json({ orders: orders.slice(0, 6).map((o) => orderView(o)), more: orders.length > 6 });
+  res.json({ orders: orders.slice(0, 6).map(card), more: orders.length > 6 });
 });
 router.get(['/orders/:id', '/orders/:id/tracking'], async (req, res) => {
+  if (!/^[a-f0-9]{24}$/i.test(req.params.id)) throw fail(404, 'Order not found');
   const order = await Order.findOne({ ...scope(req), _id: req.params.id })
     .select(summary + ' address customer.email statusHistory.status statusHistory.changedAt shipping')
     .lean();
+  if (!order && req.path.endsWith('/tracking') &&
+      await Customer.exists({ ...scope(req), savedShipments: req.params.id })) {
+    const row = await Order.findOne({ storeId: req.store._id, _id: req.params.id, ...guest })
+      .select('status shipping statusHistory.status statusHistory.changedAt createdAt updatedAt').lean();
+    if (row) return res.json({ ...shipment(row), shipping: row.shipping, history: row.statusHistory });
+  }
   if (!order) throw fail(404, 'Order not found');
   res.json(orderView(order, true));
 });

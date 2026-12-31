@@ -23,6 +23,8 @@ export function publicWebsite(published, plan) {
   if (!content.faq.enabled) delete labels.faqIntro;
   return {
     template, branding, labels,
+    ...(plan==='premium'&&content.customShop.enabled&&{customShop:content.customShop}),
+    ...(content.returns.configured && content.policies.returnPolicy.enabled && content.policies.returnPolicy.content && {returns:content.returns}),
     accents: hero.enabled ? { [template.id]: content.accents[template.id] } : {},
 
     homepage: {
@@ -49,6 +51,7 @@ export function sellerWebsite(record, plan) {
   draft.template = effectiveTemplate(content, choices).id;
   const usingFallback = draft.template !== content.template;
   return {
+    ...(record?.published?.returns?.configured && {publishedReturns:record.published.returns}),
     plan, templates: choices, catalog: templates, fonts, usingFallback, draft,
     // Filters show every design included in a tier, including inherited ones.
     templateAccess: Object.fromEntries(['free', 'basic', 'premium'].map(tier =>
@@ -84,7 +87,7 @@ export async function validateReferences(storeId, draft) {
     if (category) categories.add(category);
   }
   const images = new Set([
-    branding.favicon, hero.desktopImage, hero.mobileImage, about.image, seo.socialSharingImage,
+    draft.customShop?.image, branding.favicon, hero.desktopImage, hero.mobileImage, about.image, seo.socialSharingImage,
     ...featuredCategorySections.map(item => item.image), ...promotionalBanners.map(item => item.image),
   ].filter(Boolean));
   if (products.size && await Product.countDocuments({ storeId, _id: { $in: [...products] } }) !== products.size) {
@@ -107,6 +110,12 @@ export async function prepareDraft(storeId, record, plan, changes) {
     throw fail(400, 'Invalid website field: ' + (issue.path.join('.') || 'draft'));
   }
   const draft = parsed.data;
+  if(JSON.stringify(current.draft.customShop)!==JSON.stringify(draft.customShop)){
+    if(plan!=='premium')throw fail(403,'Personalized products require Premium.');
+    const ids=draft.customShop.productIds;
+    if(ids.length&&await Product.countDocuments({storeId,_id:{$in:ids},hidden:{$ne:true},'personalization.mode':{$in:['required','optional']}})!==ids.length)
+      throw fail(400,'Choose available personalized products from this store.');
+  }
   if (!current.templates.some(t => t.id === draft.template)) {
     const basic = choicesFor('basic').some(t => t.id === draft.template);
     throw fail(402, basic ? 'This template requires Basic or Premium' : 'This template requires Premium');

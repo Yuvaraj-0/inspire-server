@@ -1,10 +1,13 @@
 import { Router } from 'express';
+import sellerPush from './sellerPush.js';
 import Order from '../models/Order.js';
 import { alerts } from '../services/orderAlerts.js';
 
 const router = Router();
 const validId = id => typeof id === 'string' && /^[a-f0-9]{24}$/.test(id);
 router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+
+router.use('/push', sellerPush);
 
 async function waitForOrder(res, storeId, cursor) {
   const key = String(storeId);

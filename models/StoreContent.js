@@ -1,3 +1,4 @@
+import { returnSettings } from './ReturnPolicy.js';
 import { localImageUrl } from '../config/localImages.js';
 import mongoose from 'mongoose';
 import { z } from 'zod';
@@ -214,6 +215,11 @@ export const websiteSchema = z.object({
     enabled: disabled,
     items: z.array(z.object({ question: text(250).min(1), answer: text(2000).min(1) }).strict()).max(50).default([]),
   }),
+  customShop: group({
+    enabled:z.boolean().default(false), title:optionalText(90), instructions:optionalText(500),
+    steps:optionalText(600), lead:optionalText(100), image, productIds:z.array(productId).max(24).refine(unique).default([])
+  }),
+  returns: returnSettings,
   policies: group({ shippingPolicy: policy, returnPolicy: policy, privacyPolicy: policy, termsAndConditions: policy }),
   seo: group({ title: optionalText(100), description: optionalText(320), socialSharingImage: image }),
 }).strict();

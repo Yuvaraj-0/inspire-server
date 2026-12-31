@@ -1,9 +1,12 @@
+import {presets, jobs} from './routes/designs.js';
+import {sellerReturns} from './routes/returns.js';
 // Load environment variables FIRST (must be before any import that reads process.env)
 import 'dotenv/config';
 import {mountLocalImages} from './config/localImages.js';
 import {validateHost} from './config/release.js';
 import {transactions} from './services/inventory.js';
 import {background} from './services/jobs.js';
+import { pushConfig } from './services/sellerPush.js';
 import { marketingHooks } from './premium/audience.js';
 import {randomUUID} from 'node:crypto';
 import User from './models/User.js';
@@ -23,7 +26,7 @@ import checkoutRoutes from './routes/checkout.js';
 import ordersRoutes, { orderRoutes } from './routes/orders.js';
 import {seller} from './premium/index.js';
 import publicStore from './routes/publicStore.js';
-import { getGuide } from './routes/sellerGuide.js';
+import { getGuide, updateGuide, chat, limitChat } from './routes/sellerGuide.js';
 import { sellerOverview } from './routes/sellerOverview.js';
 import sellerCategories from './routes/sellerCategories.js';
 import sellerSupport from './routes/sellerSupport.js';
@@ -62,7 +65,12 @@ app.get('/health/live', (req, res) => {
   }
   res.json({ ok: true });
 });
-app.get('/health/ready',(req,res)=>{const ok=mongoose.connection.readyState===1;res.status(ok?200:503).json({ok})});
+app.get('/health/ready', (_req, res) => {
+  const ok = mongoose.connection.readyState === 1;
+  // Optional push configuration must never take checkout offline.
+  const status = process.env.NODE_ENV === 'staging' ? { ok, sellerPushConfigured: !!pushConfig() } : { ok };
+  res.set('Cache-Control', 'no-store').status(ok ? 200 : 503).json(status);
+});
 // Signed provider callbacks and browser unsubscribe forms have their own origin.
 app.use('/api/marketing', marketingHooks);
 import { resolveDomain, storefrontOrigin } from './premium/identity.js';
@@ -82,8 +90,8 @@ app.use(cors((req, done) => {
   storefrontOrigin(req, origin).then(ok => {
     if (!ok) return done(fail(403, 'Origin is not allowed'));
     if (origin === process.env.PUBLIC_STOREFRONT_URL)
-      return done(null, { origin, credentials: false, allowedHeaders: ['Content-Type', 'Authorization'] });
-    done(null, { origin, credentials: false, allowedHeaders: ['Content-Type'], methods: ['GET', 'POST'] });
+      return done(null, { origin, credentials: false, allowedHeaders: ['Content-Type', 'Authorization','X-Design-Key'] });
+    done(null, { origin, credentials: false, allowedHeaders: ['Content-Type','X-Design-Key'], methods: ['GET', 'POST'] });
   }).catch(() => done(fail(403, 'Store domain unavailable')));
 }));
 mountLocalImages(app);
@@ -114,6 +122,9 @@ app.use('/api/billing', billingRoutes);
 app.use('/api/store', storeRoutes);
 import sellerPreferences from './routes/sellerPreferences.js';
 app.use('/api/seller/preferences', protect, sellerPreferences);
+// Store creation has its own guide before the seller owns a store.
+app.get('/api/seller/guide', protect, getGuide);
+app.post('/api/seller/guide/chat', protect, limitChat, chat);
 app.use('/api/seller', protect, getMyStore, (req, res, next) => {
   if (['storeId', 'ownerId'].some(key => Object.hasOwn(req.query, key) || Object.hasOwn(req.body || {}, key))) {
     return res.status(400).json({ error: 'Store ownership is determined by your account' });
@@ -126,11 +137,14 @@ app.use('/api/seller/mobile', mobileSeller);
 app.route('/api/seller/razorpay').get(partnerStatus).delete(removePartner);
 app.use('/api/seller/premium',seller);
 app.get('/api/seller/overview', sellerOverview);
-app.get('/api/seller/guide', getGuide);
+app.put('/api/seller/guide', updateGuide);
 app.use('/api/seller/website', sellerWebsite);
 app.use('/api/seller/support', sellerSupport(deliverMessage));
 app.use('/api/seller/categories', sellerCategories);
 app.use('/api/seller/products', productRoutes());
+app.use('/api/seller/personalization/presets',presets);
+app.use('/api/seller/orders/:orderId/items/:lineId/design',jobs(true));
+app.use('/api/seller/returns',sellerReturns);
 app.use('/api/seller/orders', orderRoutes({ sellerDetails: true }));
 app.use('/api/seller', (req, res) => res.status(404).json({ error: 'Seller route not found' }));
 app.use('/products', legacyProducts);

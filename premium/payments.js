@@ -1,4 +1,6 @@
-import {serial,persistOrder} from '../services/inventory.js';
+import {reconcileRefund} from '../services/returns.js';
+import { guestProof } from '../services/returnTerms.js';
+import {serial,persistOrder,holdDesigns,releaseDesigns} from '../services/inventory.js';
 import {post,refundEvent} from '../platform/ledger.js';
 import {Incident} from '../platform/models.js';
 import { randomUUID, createHmac, timingSafeEqual } from 'node:crypto';
@@ -180,7 +182,7 @@ export async function partnerHook(req, res) {
   const event = signedEvent(req, config.webhook);
   if (typeof event?.account_id !== 'string') throw fail(400, 'Missing merchant');
   if (await onboardingHook(config, event)) return res.json({ received: true });
-  if (!['payment.captured', 'payment.failed', 'refund.processed'].includes(event.event))
+  if (!['payment.captured', 'payment.failed', 'refund.processed','refund.failed'].includes(event.event))
     return res.json({ received: true });
   const link = await partnerStore(event.account_id);
   if (!link) throw fail(403, 'Unexpected merchant');
@@ -195,11 +197,16 @@ export async function merchantHook(req, res) {
 }
 async function handleEvent(event, merchant, storeId, res) {
   if (event?.account_id !== merchant.merchant) throw fail(403, 'Unexpected merchant');
-  if (event.event==='refund.processed') {
+  if (event.event==='refund.processed'||event.event==='refund.failed') {
     // An OAuth account can also take payments outside this storefront.
     if (merchant.oauth && !await Intent.exists({ storeId, oauth: true, merchant: merchant.merchant,
       mode: merchant.mode, payment: String(event.payload?.refund?.entity?.payment_id) })) return res.json({ received: true });
-    await refundEvent(event,ledgerMode(merchant),merchant.rp,storeId);
+    const payment=event.payload?.refund?.entity?.payment_id;
+    if(typeof payment!=='string')throw fail(400,'Invalid payment');
+    const row=await Intent.findOne({storeId,merchant:merchant.merchant,mode:merchant.mode,payment,oauth:merchant.oauth?true:{$ne:true}});
+    if(!row?.order)throw fail(409,'Retry after payment confirmation');
+    const verified=await refundEvent(event,ledgerMode(merchant),merchant.rp,storeId);
+    await reconcileRefund({storeId,_id:row.order,paymentId:payment,paymentMethod:merchant.mode},verified);
   }
   if (event.event === 'payment.captured' || event.event === 'payment.failed') {
     const entity = event.payload?.payment?.entity;
@@ -264,6 +271,7 @@ confirmations.post('/:id', limit, optionalAuth, async (req, res) => {
         { ...scope(req), _id: row.id, state: 'pending' },
         { $set: { state: body.outcome }, $unset: { 'snapshot.deliveryPin': 1 } },
       );
+      if(changed.modifiedCount)await releaseDesigns(row);
       if (changed.modifiedCount) await settleCoupon(row.storeId, row.snapshot.couponId, row.request, false);
     }
     return res.json({ state: body.outcome });
@@ -347,7 +355,7 @@ export function payments(shop, seller) {
     }
     const request = read(z.string().uuid(), req.body?.requestId);
     const lines = combineLines(req.body.items);
-    const fields = checkoutFields(req.body.delivery, lines, req.user?._id || null);
+    const fields = {...checkoutFields(req.body.delivery, lines, req.user?._id || null), ...guestProof(req.body,req.user)};
     if (typeof req.body.quoteId !== 'string') throw fail(400, 'Review your order first');
     const key = { ...scope(req), request };
     const fingerprint = hash([fields.requestHash, req.body.quoteId]);
@@ -362,6 +370,7 @@ export function payments(shop, seller) {
         ...fields,
         requestHash: fingerprint,
         items: q.items,
+        returnTerms:q.returnTerms,
         discount: q.discount,
         couponId: q.couponId,
         firstDiscount: q.first || undefined,
@@ -380,6 +389,7 @@ export function payments(shop, seller) {
       });
       try {
         if (!await stillEligible()) throw fail(403, 'Online payments disabled');
+        await holdDesigns(row);
         const reference = p.rp
           ? (await p.rp.orders.create({ amount: row.amount, currency: 'INR', receipt: row.id })).id
           : 'sim_' + randomUUID();
@@ -389,6 +399,7 @@ export function payments(shop, seller) {
         row.state = 'pending';
         await row.save();
       } catch (error) {
+        await releaseDesigns(row);
         row.state = 'failed';
         row.set('snapshot.deliveryPin', undefined);
         await row.save();

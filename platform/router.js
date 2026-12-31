@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { protect } from '../middleware/auth.js';
 import { secure, authorize } from './access.js';
+import { getVideos, saveVideo } from './guides.js';
 import { getPlans, savePlan } from './plans.js';
 import { mutate } from './actions.js';
 import { listing } from './records.js';
@@ -10,6 +11,8 @@ import { fail } from '../middleware/tenant.js';
 const router = Router();
 router.use(protect);
 secure(router);
+router.get('/guides', authorize('guides'), getVideos);
+router.post('/guides', authorize('guides'), saveVideo);
 router.get('/plans', authorize('plans'), getPlans);
 router.post('/plans', authorize('plans'), savePlan);
 router.get('/records/:section', authorize(), listing);

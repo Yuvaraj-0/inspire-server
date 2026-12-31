@@ -77,7 +77,7 @@ export function hash(value) {
 const cents = (n) => Math.round(n * 100);
 // Compare-and-swap protects both limits on standalone MongoDB.
 export async function priced(req, lines, key, until) {
-  const q = await checkoutQuote(lines, req.store._id);
+  const q = await checkoutQuote(lines, req.store._id,req);
   if (!req.body?.coupon) return q;
   if (!(await planFor(req.store.ownerId)).features.premiumTools) throw fail(403, 'Coupons unavailable');
   const input = read(code, req.body.coupon);
@@ -109,6 +109,7 @@ export async function priced(req, lines, key, until) {
       category: { $in: c.categories },
     });
     const allowed = new Set([...c.products, ...ids.map(String)]);
+    for(const line of q.returnTerms.lines) line.eligible=(!c.products.length&&!c.categories.length)||allowed.has(line.productId);
     const sum = q.items
       .filter((i) => (!c.products.length && !c.categories.length) || allowed.has(String(i.productId)))
       .reduce((n, i) => n + cents(i.lineAmount), 0);

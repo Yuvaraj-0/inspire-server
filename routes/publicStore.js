@@ -1,3 +1,7 @@
+import {designs,jobs} from './designs.js';
+import {publicProduct} from '../models/Personalization.js';
+import {casesFor} from './returns.js';
+import { guestProof } from '../services/returnTerms.js';
 import {serial,persistOrder} from '../services/inventory.js';
 import {notices} from '../platform/router.js';
 import { Router } from 'express';
@@ -21,10 +25,10 @@ import StoreContent from '../models/StoreContent.js';
 import { publicWebsite } from '../services/website.js';
 
 const router = Router();
-const productFields = 'name category description basePrice images variants.color variants.colorHex variants.images variants.sizes.size variants.sizes.price variants.sizes.stock';
+const productFields = 'personalization returnRule name category description basePrice images variants.color variants.colorHex variants.images variants.sizes.size variants.sizes.price variants.sizes.stock';
 router.param('slug', async (req, res, next, slug) => {
   if (!STORE_SLUG_PATTERN.test(slug) || RESERVED_STORE_SLUGS.has(slug)) throw fail(404, 'Store not found');
-  const service=/^\/[a-z0-9-]+\/(?:confirm-payment\/|account\/orders(?:\/|$)|recovery$)/.test(req.path);
+  const service=/^\/[a-z0-9-]+\/(?:confirm-payment\/|account\/orders(?:\/|$)|orders\/[a-f0-9]{24}\/returns(?:\/|$)|recovery$)/.test(req.path);
   req.store = await Store.findOne({ slug, ...(service?{}:{isActive:true}) }).select('name slug logo ownerId whatsapp isActive');
   if (!req.store || (req.mappedStore && !req.store._id.equals(req.mappedStore))) throw fail(404, 'Store not found');
   next();
@@ -34,12 +38,16 @@ router.get('/:slug/announcements',notices('customers'));
 router.use('/:slug/confirm-payment',confirmations);
 router.delete('/:slug/recovery',protect,unsubscribe);
 router.use('/:slug/premium',shop);
+router.use('/:slug/orders/:orderId/returns',casesFor('guest'));
+router.use('/:slug/products/:productId/designs',designs);
+router.use('/:slug/account/orders/:orderId/items/:lineId/design',jobs(false));
 router.use('/:slug/account', account);
 
 router.get('/:slug', async (req, res) => {
   const { id, name, slug, logo } = req.store;
   const products = await Product.find({ storeId: id, hidden:{$ne:true} }).select(productFields).sort({ createdAt: -1 });
-  res.json({ store: { id, name, slug, logo }, products });
+  const active=products.some(p=>p.personalization)&&(await planFor(req.store.ownerId)).features.personalizedProducts;
+  res.json({store:{id,name,slug,logo},products:products.map(p=>publicProduct(p,active))});
 });
 
 router.get('/:slug/website', async (req, res) => {
@@ -54,14 +62,14 @@ router.get('/:slug/website', async (req, res) => {
     ...publicWebsite(record?.published, plan),
     ...(customDomain && { customDomain }),
     ...(features.premiumTools && {identity:await branding(req.store.id),ratings:await ratings(req.store._id)}),
-    features: { ...(features.premiumTools && {premiumTools:true,online:await method(req.store.id, req.store.ownerId)}), whatsappOrdering: features.whatsappOrdering && !!whatsappNumber(req.store.whatsapp) },
+    features: { ...(features.premiumTools && {premiumTools:true,personalizedProducts:!!features.personalizedProducts,online:await method(req.store.id, req.store.ownerId)}), whatsappOrdering: features.whatsappOrdering && !!whatsappNumber(req.store.whatsapp) },
   });
 });
 
 router.get('/:slug/products/:id', async (req, res) => {
   const product = await Product.findOne({ hidden:{$ne:true}, _id: req.params.id, storeId: req.store._id }).select(productFields);
   if (!product) throw fail(404, 'Product not found');
-  res.json(product);
+  res.json(publicProduct(product,product.personalization&&(await planFor(req.store.ownerId)).features.personalizedProducts));
 });
 
 async function whatsappDestination(store) {
@@ -76,6 +84,7 @@ router.get('/:slug/whatsapp', async (req, res) => {
 router.post('/:slug/whatsapp', async (req, res) => {
   const number = await whatsappDestination(req.store);
   if (!number) throw fail(403, 'WhatsApp ordering is unavailable for this store');
+  if(req.body?.items?.some?.(line=>line?.designId))throw fail(400,'Place your personalized order before sharing it.');
   const lines = await priceItems(combineLines(req.body?.items), req.store._id, { checkStock: true });
   let cents = 0;
   const message = lines.map(line => {
@@ -93,7 +102,8 @@ router.post('/:slug/whatsapp', async (req, res) => {
 
 router.post('/:slug/checkout/quote', optionalAuth, async (req, res) => {
   const lines = combineLines(req.body?.items);
-  res.set('Cache-Control', 'no-store').json(await priced(req,lines));
+  const {returnTerms, ...quote}=await priced(req,lines);
+  res.set('Cache-Control','no-store').json({...quote, ...(returnTerms.policy && {returns:returnTerms.policy, windows:returnTerms.lines.map(({returns,exchanges})=>({returns,exchanges}))})});
 });
 
 // A guest receipt grants access only to shipment updates. Never accept an order number alone.
@@ -113,6 +123,7 @@ router.post('/:slug/orders', optionalAuth, async (req, res) => serial(req.store.
   const { requestId, items, delivery, quoteId } = req.body || {};
   if (typeof requestId !== 'string' || !/^[a-z0-9_-]{16,100}$/i.test(requestId)) throw fail(400, 'Invalid checkout request ID');
   const lines = combineLines(items);
+  if(lines.some(l=>l.designId)&&typeof quoteId!=='string')throw fail(400,'Review your personalized order before checkout.');
   const viaWhatsApp = req.body.viaWhatsApp === true;
   const number = viaWhatsApp && await whatsappDestination(req.store);
   const key = { storeId: req.store._id, checkoutRequestId: requestId };
@@ -123,7 +134,7 @@ router.post('/:slug/orders', optionalAuth, async (req, res) => serial(req.store.
   let created = false;
   if (!order && viaWhatsApp && !number) throw fail(403, 'WhatsApp ordering is unavailable. Use regular checkout instead.');
   if (viaWhatsApp || !order || !matchesLegacyRequest(delivery, lines, order.requestHash)) {
-    const fields = checkoutFields(delivery, lines, req.user?._id ?? null, viaWhatsApp);
+    const fields = {...checkoutFields(delivery, lines, req.user?._id ?? null, viaWhatsApp),...guestProof(req.body,req.user)};
     if(req.body.coupon)fields.requestHash=hash([fields.requestHash,req.body.coupon])
     if (!order) {
       const claim=hash(['cod',requestId,fields.requestHash])
@@ -132,7 +143,7 @@ router.post('/:slug/orders', optionalAuth, async (req, res) => serial(req.store.
         throw fail(409, 'Your cart changed. Review the updated summary before placing the order.');
       }
       try {
-        ({order,created}=await persistOrder({ ...key, ...fields, discount:quote.discount, firstDiscount:quote.first||undefined, items: quote.items, totalAmount: quote.totalAmount,
+        ({order,created}=await persistOrder({ ...key, ...fields, returnTerms:quote.returnTerms, discount:quote.discount, firstDiscount:quote.first||undefined, items: quote.items, totalAmount: quote.totalAmount,
           paymentMethod: 'cod', status: 'pending', statusHistory: [{ status: 'pending' }] },quote.couponId,claim));
       } catch (err) {
         if(err.code===11000)order=await findExisting()
@@ -154,8 +165,8 @@ router.post('/:slug/orders', optionalAuth, async (req, res) => serial(req.store.
       ...(number && { whatsappNumber: number }),
       ...(order.guestTrackingKey && { guestTrackingKey: order.guestTrackingKey }),
       // A retried checkout must show the purchased prices, even after a catalog change.
-      items: order.items.map(({ productId, color, size, quantity, name, image, price, lineAmount }) =>
-        ({ productId, color, size, quantity, name, image, price, lineAmount })),
+      items: order.items.map(({ productId, color, size, quantity, name, image, price, lineAmount, designId }) =>
+        ({ productId, color, size, quantity, name, image, price, lineAmount,...(designId&&{personalized:true}) })),
     }),
   });
 }));

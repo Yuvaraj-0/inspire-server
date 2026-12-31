@@ -50,6 +50,7 @@ export const Ledger = define(
   'PlatformLedger',
   {
     key: { type: String, unique: true },
+    returnCaseId: {type:String, select:false},
     source: String,
     mode: String,
     kind: String,
